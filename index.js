@@ -1432,7 +1432,11 @@ function installDetectGuard(ctx) {
         const content = name === 'write' ? String(args.content || '') : editContent(target, args)
         const verdict = validateDetectText(content)
         if (!verdict.ok) {
-          return { kind: 'deny', reason: '词条检测写入失败：' + verdict.errors.join('；') }
+          const shortConclusion = verdict.errors.some((e) => String(e).includes('结论'))
+          const reason = shortConclusion
+            ? '没有检测词条（结论不到 10 个字）：' + verdict.errors.join('；')
+            : '词条检测写入失败：' + verdict.errors.join('；')
+          return { kind: 'deny', reason }
         }
         if (session && session.id) {
           const st = turns.get(session.id)
