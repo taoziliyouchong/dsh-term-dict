@@ -6,7 +6,7 @@
 
 它还能替你发现没录过的叫法：模型遇到字典查不到的新称谓时记一笔，同一个叫法在几个会话里反复出现，就自动补进字典。开关在面板「高级设置」，默认开。
 
-底层是两份纯文本文件（通用层／任务层）、一个能看能改的设置面板，以及查／写／体检三个入口。
+底层是两份纯文本文件（通用层／任务层）、一个能看能改的设置面板，以及查／写／体检三个入口。词条与字典技能还能打包导出（可选连带技能附带的脚本），在另一台机器或另一个工作区导入。
 
 ## 它管什么
 
@@ -71,13 +71,23 @@
 
 设置 →「术语字典」，三块：
 
-- **左栏**：通用层与任务层名册，可新建任务层、改名、绑定工作空间。
+- **左栏**：通用层与任务层名册，可新建任务层、改名、绑定工作空间；底部是词条包导出／导入入口，以及字典技能清单（可改技能名与别称、删除技能）。
 - **右栏**：「词条」视图点一条就地改字段；「原文」视图批量整理；底部显示文件与保存状态。
 - **设置页**：自动激活开关、三个注入上限、词条检测开关、灌注的模式、不灌注的工作空间；「结构」页管模块与类型（模块是全局清单，类型是勾选组合），删模块先扫描影响、确认后 24 小时才动数据且可撤销。
 
+## 词条包与技能
+
+面板左栏底部有「导出」与「导入」两个入口，用来把一套口径搬到另一台机器、另一个工作区，或者分给一起干活的人。
+
+- **导出**：勾要带走的词条层（也可只挑词条）和技能，导出成一份 md。技能连同它的附属文件（`tools/` 下的脚本等文本文件）一起进包，导入时原样还原。
+- **导入**：先预览——按层列出新增几条、重名几条，确认后才写盘。重名默认跳过，可在导入时选覆盖；写前留 `.bak`。
+- **技能面板**：字典技能根目录下的技能列在面板里，可就地改名字与别称（名字写回 frontmatter 的 `name`，模型看到的调用名就是它），也可删除；两处写前都留 `.bak`。
+
+包的格式是 md 注释头加正文：`<!-- layer: … -->` / `<!-- task: … -->` 分节词条，`<!-- skill: … -->`、`<!-- name: … -->`、`<!-- description: … -->`、`<!-- file: 相对路径 -->` 夹住技能块与附属文件。手写也认；整份就是一个 `SKILL.md` 时也能导入成一个技能。
+
 ## 本机路由（面板后端）
 
-宿主半边注册 25 条本机路由，只接受回环地址；改数据的请求还要求同源（浏览器从别的站点发来的写请求直接 403）。
+宿主半边注册 31 条本机路由，只接受回环地址；改数据的请求还要求同源（浏览器从别的站点发来的写请求直接 403）。
 非浏览器来源（命令行、脚本）不带这些头，照旧放行。
 
 | 分组 | 路由 |
@@ -85,6 +95,7 @@
 | 层与词条 | `GET /api/list`、`GET /api/read`、`POST /api/write`、`POST /api/rename`、`POST /api/create-layer`、`POST /api/workspace`、`GET /api/workspaces` |
 | 会话 | `GET /api/session-state`、`POST /api/session-mute`、`POST /api/session-mute-clear`、`GET|POST /api/session-layers` |
 | 结构 | `GET /api/schema-scan`、`POST /api/schema/module-remove`、`POST /api/schema/module-cancel`、`POST /api/schema/module-add`、`POST /api/schema/module-def`、`POST /api/schema/type-enable`、`POST /api/schema/type-module`、`POST /api/schema/type-add`、`GET /api/schema/type-scan`、`POST /api/schema/type-remove`、`POST /api/schema/type-unremove` |
+| 词条包与技能 | `GET /api/export`、`POST /api/import`、`GET /api/skills`、`GET|POST /api/skill`、`POST /api/skill/meta`、`POST /api/skill/delete` |
 | 设置 | `GET|POST /api/settings`、`GET /api/presets`（本机模式清单，给「限定模式」勾选用） |
 
 以上路径都挂在 `/dsh-term-dict` 前缀下。

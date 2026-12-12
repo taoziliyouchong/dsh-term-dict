@@ -101,6 +101,7 @@ const ROUTES = [
   'schema-scan', 'schema/module-remove', 'schema/module-cancel', 'schema/module-add',
   'schema/module-def', 'schema/type-enable', 'schema/type-module', 'schema/type-add',
   'schema/type-scan', 'schema/type-remove', 'schema/type-unremove',
+  'skills', 'skill', 'skill/meta', 'skill/delete', 'export', 'import',
 ]
 const missingRoutes = ROUTES.filter((rel) => !hostSrc.includes("API_PREFIX + '/" + rel + "'"))
 if (missingRoutes.length > 0) fail('宿主半边', '缺路由：' + missingRoutes.join('、'))

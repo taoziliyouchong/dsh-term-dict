@@ -81,14 +81,24 @@ and the conclusion must exceed 10 non-whitespace characters; a write that misses
 
 ## Settings panel
 
-Settings → *Term dictionary*: a layer tree on the left, term editing and raw-text editing on the right, and a
+Settings → *Term dictionary*: a layer tree on the left (with the pack export/import entry and the dictionary skill list — rename or retitle a skill, delete one), term editing and raw-text editing on the right, and a
 settings page for auto-activation, the three limits, the detection switch, the preset allowlist and skipped workspaces. A separate
 *Structure* page manages modules and types; removing a module scans its impact first and only touches data
 after 24 hours, with an undo window.
 
+## Term packs and skills
+
+The bottom of the left column has **Export** and **Import**, for moving a set of conventions to another machine or workspace, or handing it to someone you work with.
+
+- **Export**: pick the layers (or individual terms) and the skills to take along; the result is one markdown file. A skill travels with its extra files (text files such as the scripts under `tools/`), which are restored verbatim on import.
+- **Import**: preview first — it lists, per layer, how many entries are new and how many collide. Nothing is written until you confirm. Collisions are skipped by default and can be overwritten on import; a `.bak` is kept before writing.
+- **Skills panel**: the skills under the dictionary skill root are listed in the panel; rename one or edit its aliases in place (the name is written back to `name` in the frontmatter — that is the name the model calls), or delete it. Both keep a `.bak` first.
+
+The pack format is markdown comment headers plus body: `<!-- layer: … -->` / `<!-- task: … -->` sections for terms, `<!-- skill: … -->`, `<!-- name: … -->`, `<!-- description: … -->`, `<!-- file: relative/path -->` for skills and their extra files. Hand-written packs are accepted too; a file that is just one `SKILL.md` imports as a single skill.
+
 ## Local routes
 
-The host half registers 25 loopback-only routes under `/dsh-term-dict`; state-changing requests must also be
+The host half registers 31 loopback-only routes under `/dsh-term-dict`; state-changing requests must also be
 same-origin (cross-site writes from a browser get 403). Non-browser clients without those headers still work.
 
 | Group | Routes |
@@ -96,6 +106,7 @@ same-origin (cross-site writes from a browser get 403). Non-browser clients with
 | Layers and entries | `GET /api/list`, `GET /api/read`, `POST /api/write`, `POST /api/rename`, `POST /api/create-layer`, `POST /api/workspace`, `GET /api/workspaces` |
 | Sessions | `GET /api/session-state`, `POST /api/session-mute`, `POST /api/session-mute-clear`, `GET|POST /api/session-layers` |
 | Structure | `GET /api/schema-scan`, `POST /api/schema/module-remove`, `POST /api/schema/module-cancel`, `POST /api/schema/module-add`, `POST /api/schema/module-def`, `POST /api/schema/type-enable`, `POST /api/schema/type-module`, `POST /api/schema/type-add`, `GET /api/schema/type-scan`, `POST /api/schema/type-remove`, `POST /api/schema/type-unremove` |
+| Packs and skills | `GET /api/export`, `POST /api/import`, `GET /api/skills`, `GET|POST /api/skill`, `POST /api/skill/meta`, `POST /api/skill/delete` |
 | Settings | `GET|POST /api/settings`, `GET /api/presets` (the local preset roster used by the allowlist) |
 
 ## Data

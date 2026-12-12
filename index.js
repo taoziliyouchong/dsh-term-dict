@@ -19,7 +19,7 @@
  *   - 备注：可选
  */
 
-import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, readdirSync, unlinkSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, readdirSync, unlinkSync, rmdirSync, renameSync } from 'node:fs'
 import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -52,6 +52,13 @@ const DICT_ROOT = join(DSH_HOME, 'evolve', 'dict')
 const GENERAL_FILE = join(DICT_ROOT, 'general.md')
 /** 任务层（原领域层）：一个文件＝一类任务，文件名即任务 slug。 */
 const DOMAIN_DIR = join(DICT_ROOT, 'domains')
+/** 技能根：通用技能与任务技能各占一个目录（官方 skill-filesystem 只认登记目录下一层）。 */
+const SKILL_ROOT = join(DICT_ROOT, 'skills')
+/** 面板「技能」组按这个顺序列；组名与目录一一对应。 */
+const SKILL_GROUP_DIRS = [
+  { key: 'general', label: '通用技能', dir: join(SKILL_ROOT, 'general') },
+  { key: 'tasks', label: '任务技能', dir: join(SKILL_ROOT, 'domains') },
+]
 const STATUSES = ['已确认', '部分确认', '待观察', '已废']
 const FIELD_ORDER = ['类型', '定义', '默认指代', '边界', '状态', '灌注', '备注']
 /** 「灌注：否」＝仍可查、不参与自动注入；其它值不写。 */
@@ -76,6 +83,343 @@ function readText(file) {
   } catch {
     return ''
   }
+}
+
+/** 读技能文件的 frontmatter；没有 frontmatter 时名字退回文件名。task 认顶层 task 或 metadata 里的 "task"。 */
+function skillMetaOf(file) {
+  const text = readText(file)
+  const meta = {}
+  const block = /^---\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)
+  if (block) {
+    for (const line of block[1].split(/\r?\n/)) {
+      const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line)
+      if (kv) meta[kv[1]] = kv[2].trim()
+    }
+  }
+  const fromMeta = /"task"\s*:\s*"([^"]+)"/.exec(meta.metadata || '')
+  meta.task = fromMeta ? fromMeta[1] : (meta.task || '')
+  return meta
+}
+
+/** 改技能的身分字段：名字与别称都写回 frontmatter（名字必填），写前留 .bak。
+ *  技能名认 frontmatter 的 name——改这里就是改模型看到的调用名；目录名不跟着动。 */
+function setSkillMeta(file, name, aliases) {
+  const text = readText(file)
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)
+  if (!m) return false
+  const value = String(name || '').trim()
+  if (!value) return false
+  let fm = m[1]
+  fm = /^name\s*:/m.test(fm) ? fm.replace(/^name\s*:.*$/m, 'name: ' + value) : 'name: ' + value + '\n' + fm
+  const aliasValue = String(aliases || '').trim()
+  if (/^aliases\s*:/m.test(fm)) {
+    fm = aliasValue ? fm.replace(/^aliases\s*:.*$/m, 'aliases: ' + aliasValue) : fm.replace(/^aliases\s*:.*\r?\n?/m, '')
+  } else if (aliasValue) {
+    fm = fm + '\naliases: ' + aliasValue
+  }
+  backup(file)
+  writeFileSync(file, '---\n' + fm.replace(/\s+$/, '') + '\n---\n' + text.slice(m[0].length).replace(/^\n+/, ''), 'utf8')
+  return true
+}
+
+/** 技能目录里的附属文件（相对技能目录，'/' 分隔）：跳过根上的 SKILL.md、.bak 备份与隐藏件。 */
+function skillFilesOf(dir) {
+  const out = []
+  const walk = (base, rel) => {
+    let entries = []
+    try { entries = readdirSync(base, { withFileTypes: true }) } catch { return }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.') || /\.bak/i.test(ent.name)) continue
+      const abs = join(base, ent.name)
+      const r = rel ? rel + '/' + ent.name : ent.name
+      if (ent.isDirectory()) { walk(abs, r); continue }
+      if (!ent.isFile()) continue
+      if (!rel && ent.name === 'SKILL.md') continue
+      out.push(r)
+    }
+  }
+  walk(dir, '')
+  return out
+}
+
+/** 读一份附属文件当文本：含二进制字节或不是合法 UTF-8 的返回 null（不进包）。 */
+function readToolFile(abs) {
+  try {
+    const buf = readFileSync(abs)
+    if (buf.indexOf(0) !== -1) return null
+    const text = buf.toString('utf8')
+    return text.includes('\uFFFD') ? null : text
+  } catch {
+    return null
+  }
+}
+
+/** 导出包里的围栏长度：内容里最长的反引号串加一，至少三个。 */
+function fenceFor(text) {
+  const m = /`{3,}/g
+  let max = 0
+  let hit
+  while ((hit = m.exec(text))) max = Math.max(max, hit[0].length)
+  return '`'.repeat(Math.max(3, max + 1))
+}
+
+/** 相对路径白名单：只收技能目录内的普通相对路径（'/' 分隔；不许 ..、盘符、绝对路径）。 */
+function safeRelPath(rel) {
+  const s = String(rel || '').replace(/\\/g, '/').trim()
+  if (!s || isAbsolute(s)) return ''
+  const parts = s.split('/')
+  if (parts.some((p) => !p || p === '.' || p === '..')) return ''
+  return parts.join('/')
+}
+
+/** 列字典目录下的技能：目录 bundle（<名>/SKILL.md）与平铺 <名>.md 都认，只认目录下一层。 */
+function listDictSkills() {
+  const out = []
+  for (const group of SKILL_GROUP_DIRS) {
+    if (!existsSync(group.dir)) continue
+    let entries = []
+    try { entries = readdirSync(group.dir, { withFileTypes: true }) } catch { entries = [] }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue
+      let file = ''
+      if (ent.isDirectory()) {
+        const candidate = join(group.dir, ent.name, 'SKILL.md')
+        if (!existsSync(candidate)) continue
+        file = candidate
+      } else if (/\.md$/i.test(ent.name)) {
+        file = join(group.dir, ent.name)
+      } else {
+        continue
+      }
+      const meta = skillMetaOf(file)
+      out.push({
+        name: meta.name || basename(file, '.md'),
+        description: meta.description || '',
+        aliases: meta.aliases || meta.alias || '',
+        task: meta.task || '',
+        group: group.key,
+        category: group.label,
+        path: file,
+        rel: relPath(file),
+        files: ent.isDirectory() ? skillFilesOf(join(group.dir, ent.name)) : [],
+      })
+    }
+  }
+  return out
+}
+
+/** 只允许读写技能根目录下的文件（防穿越）。 */
+function skillPathAllowed(file) {
+  if (!file) return false
+  const abs = resolve(file)
+  const root = resolve(SKILL_ROOT)
+  return abs === root || abs.startsWith(root + sep)
+}
+
+/** 把若干层拼成一份词条包：层标记用 HTML 注释，任务类型另起一行；only 给了就只收这些词条。 */
+function buildPack(ids, only) {
+  const defs = layerDefs().filter((d) => !ids.length || ids.indexOf(d.id) !== -1)
+  const pick = Array.isArray(only) && only.length ? new Set(only) : null
+  const parts = ['# 词条包 ' + new Date().toISOString().slice(0, 10)]
+  for (const d of defs) {
+    let entries = parseEntries(readText(d.file))
+    if (pick) entries = entries.filter((e) => pick.has(e.term))
+    if (!entries.length) continue
+    parts.push('<!-- layer: ' + d.id + ' -->')
+    if (d.kind === 'domain') parts.push('<!-- task: ' + (d.taskType || d.slug) + ' -->')
+    for (const e of entries) parts.push(renderEntry(e))
+  }
+  return parts.join('\n\n') + '\n'
+}
+
+/** 把技能拼成可分享的块：每块用注释写 group／name／description／task，下面是 SKILL.md 正文（去掉 frontmatter）。 */
+function buildSkillPack(paths) {
+  const pick = Array.isArray(paths) && paths.length ? new Set(paths) : null
+  const parts = []
+  for (const s of listDictSkills()) {
+    if (pick && !pick.has(s.path)) continue
+    const body = readText(s.path).replace(/^---\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, '').trim()
+    parts.push('<!-- skill: ' + (s.group === 'general' ? 'general' : 'tasks') + ' -->')
+    parts.push('<!-- name: ' + s.name + ' -->')
+    parts.push('<!-- description: ' + String(s.description || '').replace(/\s+/g, ' ').trim() + ' -->')
+    if (s.aliases) parts.push('<!-- aliases: ' + s.aliases + ' -->')
+    if (s.task) parts.push('<!-- task: ' + s.task + ' -->')
+    parts.push(body)
+    // 附属文件（工具脚本等）跟着技能一起进包：file 标记 + 围栏块，导入时原样还原。
+    for (const rel of s.files || []) {
+      const content = readToolFile(join(dirname(s.path), rel))
+      if (content === null) continue
+      const fence = fenceFor(content)
+      parts.push(['<!-- file: ' + rel + ' -->', fence + 'text', content.replace(/\s+$/, ''), fence].join('\n'))
+    }
+  }
+  return parts.join('\n\n') + '\n'
+}
+
+/** 拆词条包：返回 { entries: [...], skills: [...] }；层标记之后的词条归该层，技能块按注释头拆。 */
+function parsePack(text) {
+  const entries = []
+  const skills = []
+  let layerId = ''
+  let taskType = ''
+  let skill = null
+  const entryBuf = []
+  const skillBuf = []
+  const flushEntries = () => {
+    const src = entryBuf.join('\n')
+    if (src.trim()) {
+      for (const e of parseEntries(src)) entries.push({ layerId, taskType, term: e.term, fields: e.fields })
+    }
+    entryBuf.length = 0
+  }
+  const flushSkill = () => {
+    if (skill) skills.push(Object.assign({}, skill, { body: skillBuf.join('\n').trim() }))
+    skill = null
+    skillBuf.length = 0
+  }
+  let fileRel = ''
+  let fileFence = ''
+  let fileLines = null
+  for (const line of String(text).split(/\r?\n/)) {
+    const t = line.trim()
+    // 附属文件块：<!-- file: 相对路径 --> 后面跟一个围栏块，块内原样取回内容。
+    if (fileLines !== null) {
+      if (!fileFence) {
+        const mf = /^(`{3,})[^`]*$/.exec(t)
+        if (mf) { fileFence = mf[1]; fileLines = [] }
+        continue
+      }
+      if (t === fileFence) {
+        if (skill) skill.files.push({ rel: fileRel, content: fileLines.join('\n') + '\n' })
+        fileRel = ''
+        fileFence = ''
+        fileLines = null
+        continue
+      }
+      fileLines.push(line)
+      continue
+    }
+    const mFile = /^<!--\s*file:\s*(.+?)\s*-->$/.exec(t)
+    if (mFile && skill) { fileRel = mFile[1]; fileLines = []; continue }
+    const mSkill = /^<!--\s*skill:\s*(.+?)\s*-->$/.exec(t)
+    if (mSkill) { flushEntries(); flushSkill(); skill = { group: mSkill[1], name: '', description: '', aliases: '', task: '', files: [] }; continue }
+    const mLayer = /^<!--\s*layer:\s*(.+?)\s*-->$/.exec(t)
+    if (mLayer) { flushSkill(); flushEntries(); layerId = mLayer[1]; taskType = ''; continue }
+    const mName = /^<!--\s*name:\s*(.+?)\s*-->$/.exec(t)
+    if (mName && skill) { skill.name = mName[1]; continue }
+    const mDesc = /^<!--\s*description:\s*([\s\S]*?)-->$/.exec(t)
+    if (mDesc && skill) { skill.description = mDesc[1].trim(); continue }
+    const mAlias = /^<!--\s*aliases:\s*(.+?)\s*-->$/.exec(t)
+    if (mAlias && skill) { skill.aliases = mAlias[1]; continue }
+    const mTask = /^<!--\s*task:\s*(.+?)\s*-->$/.exec(t)
+    if (mTask) { if (skill) skill.task = mTask[1]; else taskType = mTask[1]; continue }
+    if (skill) skillBuf.push(line)
+    else entryBuf.push(line)
+  }
+  flushEntries()
+  flushSkill()
+  // 兜底：整份文件就是一份 SKILL.md（frontmatter + 正文）——没有包标记也认；
+  // 此时正文里的 ## 小标题会被词条解析误收，丢掉它们。
+  if (!skills.length) {
+    const raw = String(text).trim()
+    const m = /^---\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(raw)
+    if (m) {
+      const fm = m[1]
+      const name = /^name:\s*(.+)$/m.exec(fm)
+      if (name) {
+        const desc = /^description:\s*(.+)$/m.exec(fm)
+        const alias = /^aliases:\s*(.+)$/m.exec(fm)
+        const taskM = /"task"\s*:\s*"([^"]+)"/.exec(fm) || /^task:\s*(.+)$/m.exec(fm)
+        entries.length = 0
+        skills.push({
+          group: taskM ? 'tasks' : 'general',
+          name: name[1].trim(),
+          description: desc ? desc[1].trim() : '',
+          aliases: alias ? alias[1].trim() : '',
+          task: taskM ? taskM[1].trim() : '',
+          body: raw.slice(m[0].length).trim(),
+          files: [],
+        })
+      }
+    }
+  }
+  return { entries, skills }
+}
+
+/** 导入预处理：按层统计新增与重名；apply=true 才写盘（写前 backup，重名按 overwrite 定）。
+ *  targetLayer 给了就把所有词条都归到这一层（面板在当前层导入时的默认）；没给就按包里的层标记。 */
+function importPack(text, apply, overwrite, targetLayer) {
+  const parsed = parsePack(text)
+  // 词条一律落到目标层（面板当前层），包里的层标记只当内容来源；没写层标记的也归这里。
+  const items = parsed.entries.map((it) => Object.assign({}, it, { layerId: it.layerId || targetLayer || 'general' }))
+  const byLayer = new Map()
+  for (const it of items) {
+    if (!byLayer.has(it.layerId)) byLayer.set(it.layerId, { layerId: it.layerId, taskType: it.taskType, items: [] })
+    byLayer.get(it.layerId).items.push(it)
+  }
+  const report = { layers: [], written: 0, skipped: 0, dups: [], skills: { total: parsed.skills.length, written: 0, skipped: 0, dups: [], filesWritten: 0, filesSkipped: 0 } }
+  for (const [layerId, group] of byLayer) {
+    let def = resolveLayer(layerId)
+    if (!def && layerId.startsWith('domain:')) {
+      const slug = layerId.slice('domain:'.length)
+      const file = join(DOMAIN_DIR, slug + '.md')
+      if (apply) {
+        mkdirSync(DOMAIN_DIR, { recursive: true })
+        if (!existsSync(file)) {
+          writeFileSync(file, '# 术语字典·任务层·' + slug + '\n\n> 任务类型：' + (group.taskType || slug) + '\n\n', 'utf8')
+        }
+      }
+      def = { id: layerId, kind: 'domain', slug, file }
+    }
+    if (!def) { report.layers.push({ id: layerId, exists: false, total: group.items.length, fresh: 0, dups: [] }); continue }
+    const existing = new Set(parseEntries(readText(def.file)).map((e) => e.term))
+    const fresh = group.items.filter((it) => !existing.has(it.term))
+    const dups = group.items.filter((it) => existing.has(it.term)).map((it) => it.term)
+    report.layers.push({ id: def.id, label: layerId, exists: true, total: group.items.length, fresh: fresh.length, dups })
+    for (const t of dups) report.dups.push(t)
+    if (!apply) continue
+    for (const it of group.items) {
+      if (existing.has(it.term) && !overwrite) { report.skipped += 1; continue }
+      upsert(def.file, def.kind, def.slug || '', it.term, it.fields)
+      report.written += 1
+    }
+  }
+
+  // 技能块：写进字典技能目录（通用→skills\general、任务→skills\domains），重名按 overwrite 定。
+  for (const s of parsed.skills) {
+    if (!s.name) continue
+    // 技能落点跟词条一致：在哪个层导入就归哪个层——通用层进 general；
+    // 任务层进 domains，并把 metadata.task 写成这一层的 slug。
+    const domain = targetLayer && targetLayer.startsWith('domain:') ? targetLayer.slice('domain:'.length) : ''
+    const group = targetLayer ? (domain ? 'domains' : 'general') : (s.group === 'general' ? 'general' : 'domains')
+    const task = targetLayer ? domain : (s.task || '')
+    const dir = join(SKILL_ROOT, group, s.name)
+    const file = join(dir, 'SKILL.md')
+    const exists = existsSync(file)
+    if (exists && !overwrite) { report.skills.skipped += 1; report.skills.dups.push(s.name); continue }
+    if (apply) {
+      const fm = ['---', 'name: ' + s.name, 'description: ' + (s.description || '')]
+      if (s.aliases) fm.push('aliases: ' + s.aliases)
+      if (task) fm.push('metadata: {"task": "' + task + '"}')
+      fm.push('---', '')
+      mkdirSync(dir, { recursive: true })
+      if (exists) backup(file)
+      writeFileSync(file, fm.join('\n') + '\n' + s.body + '\n', 'utf8')
+      // 附属文件跟着技能落盘：路径必须在技能目录内（防穿越），写前留 .bak。
+      for (const f of s.files || []) {
+        const rel = safeRelPath(f.rel)
+        const target = rel ? join(dir, rel) : ''
+        if (!rel || !target.startsWith(dir + sep)) { report.skills.filesSkipped += 1; continue }
+        mkdirSync(dirname(target), { recursive: true })
+        if (existsSync(target)) backup(target)
+        writeFileSync(target, String(f.content ?? ''), 'utf8')
+        report.skills.filesWritten += 1
+      }
+    }
+    report.skills.written += 1
+  }
+
+  return report
 }
 
 function defaultHeader(kind, domain) {
@@ -148,17 +492,25 @@ function parseHeading(raw) {
 function parseEntries(text) {
   const entries = []
   let cur = null
+  let lastField = null
   for (const line of String(text).split(/\r?\n/)) {
     const h = /^##\s+(.+?)\s*$/.exec(line)
     if (h) {
       if (cur) entries.push(cur)
       const parsed = parseHeading(h[1])
       cur = { term: parsed.term, aliases: parsed.aliases, fields: {} }
+      lastField = null
       continue
     }
     if (!cur) continue
     const f = /^\s*[-*]\s*([^：:]{1,10})\s*[：:]\s*(.*)$/.exec(line)
-    if (f) cur.fields[f[1].trim()] = f[2].trim()
+    if (f) {
+      lastField = f[1].trim()
+      cur.fields[lastField] = f[2].trimEnd()
+    } else if (lastField && /^[ \t]+\S/.test(line)) {
+      // 续行（缩进开头）：并入上一个字段，保留多行
+      cur.fields[lastField] = String(cur.fields[lastField]) + '\n' + line.trim()
+    }
   }
   if (cur) entries.push(cur)
   for (const e of entries) if (!e.fields['别称'] && e.aliases) e.fields['别称'] = e.aliases
@@ -171,7 +523,12 @@ function renderEntry(entry) {
   const keys = FIELD_ORDER.filter((k) => k !== '别称' && filled(k))
     .concat(Object.keys(entry.fields).filter((k) => k !== '别称' && FIELD_ORDER.indexOf(k) === -1 && filled(k)))
   const out = ['## ' + entry.term + (aliases ? '（别名：' + aliases + '）' : '')]
-  for (const k of keys) out.push('- ' + k + '：' + String(entry.fields[k]).trim())
+  for (const k of keys) {
+    const value = String(entry.fields[k]).trim()
+    const lines = value.split('\n')
+    out.push('- ' + k + '：' + lines[0])
+    for (const rest of lines.slice(1)) out.push('  ' + rest) // 续行缩进两格，解析时并回该字段
+  }
   return out.join('\n')
 }
 
@@ -1143,6 +1500,142 @@ function registerOnRoutes(ctx, webServer) {
       }
     },
   }), 'dsh-term-dict: schema type-unremove route')
+
+  // 技能：字典目录下的通用与任务技能，供面板「技能」组读列表与正文。
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/skills',
+    handler: (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '只支持 GET' })
+      sendJson(res, 200, {
+        ok: true,
+        root: SKILL_ROOT,
+        groups: SKILL_GROUP_DIRS.map((g) => ({ key: g.key, label: g.label })),
+        skills: listDictSkills(),
+      })
+    },
+  }), 'dsh-term-dict: skills route')
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/skill',
+    handler: async (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      try {
+        if (req.method === 'GET') {
+          const url = new URL(req.url || '/', 'http://localhost')
+          const file = String(url.searchParams.get('path') || '')
+          if (!skillPathAllowed(file)) return sendJson(res, 403, { ok: false, error: '只能读写字典技能目录下的文件' })
+          return sendJson(res, 200, { ok: true, path: file, content: readText(file) })
+        }
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '只支持 GET／POST' })
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const file = String(body.path || '')
+        if (!skillPathAllowed(file)) return sendJson(res, 403, { ok: false, error: '只能读写字典技能目录下的文件' })
+        if (!existsSync(file)) return sendJson(res, 404, { ok: false, error: '没有这个技能文件' })
+        const content = String(body.content ?? '')
+        if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) return sendJson(res, 413, { ok: false, error: '内容超过 1MB 上限' })
+        backup(file)
+        writeFileSync(file, content, 'utf8')
+        return sendJson(res, 200, { ok: true, path: file })
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: String((error && error.message) || error) })
+      }
+    },
+  }), 'dsh-term-dict: skill route')
+
+  // 改技能名字与别称：只动 frontmatter，写前留 .bak。
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/skill/meta',
+    handler: async (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '只支持 POST' })
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const target = String(body.path || '')
+        if (!skillPathAllowed(target)) return sendJson(res, 403, { ok: false, error: '只允许改字典技能目录下的技能' })
+        const file = existsSync(join(target, 'SKILL.md')) ? join(target, 'SKILL.md') : target
+        if (!existsSync(file)) return sendJson(res, 404, { ok: false, error: '技能文件不存在' })
+        if (!setSkillMeta(file, body.name, body.aliases)) {
+          return sendJson(res, 400, { ok: false, error: '改不了：文件没有 frontmatter，或名字为空' })
+        }
+        sendJson(res, 200, { ok: true })
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) })
+      }
+    },
+  }), 'dsh-term-dict: skill meta route')
+
+  // 词条包：导出成 md、导入前预览与合并（导入是唯一会写字典文件的对外入口，写前 backup）。
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/export',
+    handler: (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '只支持 GET' })
+      const url = new URL(req.url || '/', 'http://localhost')
+      const layer = String(url.searchParams.get('layer') || '')
+      const ids = !layer || layer === 'all' ? [] : [layer]
+      const terms = String(url.searchParams.get('terms') || '').split(',').map((s) => s.trim()).filter(Boolean)
+      const noEntries = url.searchParams.get('entries') === 'none'
+      const skillParam = url.searchParams.get('skills')
+      const skills = skillParam === null ? null : skillParam.split(',').map((s) => s.trim()).filter(Boolean)
+      const entryPart = noEntries ? '' : buildPack(ids, terms)
+      const skillPart = skills ? buildSkillPack(skills) : ''
+      const content = [entryPart, skillPart].filter((p) => String(p).trim()).join('\n\n')
+      if (!content.trim()) return sendJson(res, 400, { ok: false, error: '没有可导出的内容' })
+      sendJson(res, 200, {
+        ok: true,
+        filename: '词条包-' + new Date().toISOString().slice(0, 10) + '.md',
+        content,
+      })
+    },
+  }), 'dsh-term-dict: export route')
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/import',
+    handler: async (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '只支持 POST' })
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const content = String(body.content || '')
+        if (!content.trim()) return sendJson(res, 400, { ok: false, error: '词条包是空的' })
+        if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) return sendJson(res, 413, { ok: false, error: '内容超过 1MB 上限' })
+        const report = importPack(content, body.apply === true, body.overwrite === true, String(body.layer || ''))
+        sendJson(res, 200, Object.assign({ ok: true }, report))
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) })
+      }
+    },
+  }), 'dsh-term-dict: import route')
+
+  // 删除一个技能：只限字典技能根目录下的技能文件，删前留 .bak。
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: API_PREFIX + '/skill/delete',
+    handler: async (req, res) => {
+      if (!isTrusted(req)) return sendJson(res, 403, { ok: false, error: '只接受本机请求' })
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '只支持 POST' })
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const target = String(body.path || '')
+        if (!skillPathAllowed(target)) return sendJson(res, 403, { ok: false, error: '只允许删除字典技能目录下的技能' })
+        const file = existsSync(join(target, 'SKILL.md')) ? join(target, 'SKILL.md') : target
+        if (!existsSync(file)) return sendJson(res, 404, { ok: false, error: '技能文件不存在' })
+        backup(file)
+        unlinkSync(file)
+        const dir = dirname(file)
+        if (resolve(dir) !== resolve(SKILL_ROOT) && existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir)
+        sendJson(res, 200, { ok: true, deleted: file })
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: String((error && error.message) || error) })
+      }
+    },
+  }), 'dsh-term-dict: skill delete route')
 }
 
 /**

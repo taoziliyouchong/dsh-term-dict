@@ -125,6 +125,20 @@ const CSS = `
   border-radius:6px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
   font:inherit; font-size:13px; }
 .td-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.td-skillbox { display:flex; flex-direction:column; gap:10px; padding:12px 14px; margin:4px 0 10px;
+  border:1px solid var(--dsw-alias-border-l1); border-radius:8px; }
+.td-skilldesc { margin:0; font-size:13px; line-height:1.65; color:var(--dsw-alias-label-primary); opacity:.78; }
+.td-field { display:grid; grid-template-columns:40px 1fr auto; gap:8px; align-items:center; }
+.td-fieldlabel { font-size:12px; opacity:.55; }
+.td-skillfoot { display:flex; align-items:center; gap:8px; padding-top:10px;
+  border-top:1px solid var(--dsw-alias-border-l1); }
+.td-skillpath { margin-left:auto; font-size:11px; opacity:.45; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; max-width:48%; }
+.td-field .td-btn, .td-skillfoot .td-btn { white-space:nowrap; }
+.td-skillalias { min-width:0; }
+.td-skilltext { width:100%; min-height:260px; font-family:ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size:12px; line-height:1.55; resize:vertical; }
+.td-skillactions { display:flex; gap:8px; align-items:center; margin-top:6px; }
 .td-settings { display:flex; flex-direction:column; gap:10px; max-width:640px; }
 .td-split { display:flex; gap:16px; align-items:flex-start; width:100%; }
 .td-slist { flex:0 0 180px; display:flex; flex-direction:column; gap:1px;
@@ -193,6 +207,24 @@ select.td-cell { padding:1px 2px; }
   border-bottom:1px solid var(--dsw-alias-border-l1); background:none; color:inherit;
   font:inherit; font-size:12px; }
 .td-search:focus { outline:none; border-bottom-color:var(--dsw-alias-brand-primary); }
+.td-tools { display:flex; gap:6px; align-items:center; margin-left:auto; }
+.td-modal { position:fixed; inset:0; background:rgba(0,0,0,.28); display:flex; align-items:center;
+  justify-content:center; z-index:60; }
+.td-modalcard { width:min(520px, 92vw); max-height:76vh; display:flex; flex-direction:column;
+  background:var(--dsw-alias-bg-base); border:1px solid var(--dsw-alias-border-l1); border-radius:10px;
+  box-shadow:0 12px 40px rgba(0,0,0,.18); }
+.td-modalhead { display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:10px 12px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.td-modaltitle { font-size:13px; font-weight:500; }
+.td-modallist { display:flex; flex-direction:column; gap:2px; padding:8px 12px; overflow:auto; }
+.td-pick { display:flex; align-items:center; gap:8px; padding:4px 2px; font-size:13px; cursor:pointer; }
+.td-pickgroup { display:flex; align-items:center; gap:6px; margin:8px 0 2px; font-size:12px;
+  color:var(--dsw-alias-label-primary); opacity:.72; }
+.td-pickgroupnum { font-variant-numeric:tabular-nums; }
+.td-modalfoot { display:flex; align-items:center; gap:8px; padding:10px 12px;
+  border-top:1px solid var(--dsw-alias-border-l1); }
+.td-importbox { display:flex; flex-direction:column; gap:8px; padding:10px 0; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.td-importreport { display:flex; flex-direction:column; gap:4px; }
 .td-tabs { display:flex; gap:0; flex:0 0 auto; border:1px solid var(--dsw-alias-border-l1); border-radius:6px; overflow:hidden; }
 .td-tab { padding:2px 10px; border:0; background:none; color:var(--dsw-alias-label-primary);
   font:inherit; font-size:11px; cursor:pointer; }
@@ -563,6 +595,34 @@ export function TermDictSection() {
   const [showOther, setShowOther] = useState(false)
   const [pendingTerm, setPendingTerm] = useState('')
   const [collapsedStatus, setCollapsedStatus] = useState({})
+  /** 词条包导入导出：面板开关、包内容、预览结果、是否覆盖重名。 */
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importReport, setImportReport] = useState(null)
+  const [importOverwrite, setImportOverwrite] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importMsg, setImportMsg] = useState('')
+  /** 导出弹窗：打开状态、页签（词条/技能）与各自勾选表。 */
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportTab, setExportTab] = useState('terms')
+  const [exportPick, setExportPick] = useState({})
+  const [exportSkillPick, setExportSkillPick] = useState({})
+  /** 技能别称的编辑缓冲：path → 输入值（没编辑过的用文件里的值）。 */
+  const [skillAliasDraft, setSkillAliasDraft] = useState({})
+  /** 技能名字的编辑缓冲：名字写回 frontmatter 的 name，模型调用看的就是它。 */
+  const [skillNameDraft, setSkillNameDraft] = useState({})
+  /** 导入文件选择器：点「导入」直接弹框，不再要求二次点击。 */
+  const importFileRef = useRef(null)
+  /** 技能：字典目录下的通用与任务技能（列表来自后端 /api/skills）。 */
+  const [skills, setSkills] = useState([])
+  const [skillsError, setSkillsError] = useState(null)
+  /** 展开中的技能文件路径；null＝没有展开的。 */
+  const [skillOpen, setSkillOpen] = useState(null)
+  const [skillExpanded, setSkillExpanded] = useState(null)
+  const [skillText, setSkillText] = useState('')
+  const [skillLoading, setSkillLoading] = useState(false)
+  const [skillSaving, setSkillSaving] = useState(false)
+  const [skillSaved, setSkillSaved] = useState(false)
   const groupBy = 'status'
   const [advanced, setAdvanced] = useState(false)
   const [structureView, setStructureView] = useState(false)
@@ -627,6 +687,162 @@ export function TermDictSection() {
     else groups.push({ key, items: [t] })
   }
   const dirty = doc.content !== doc.draft
+
+  /** 导出：词条页签导当前层（勾选或整层）；技能页签导勾选的技能（一个不勾＝全部技能）。 */
+  async function doExport() {
+    try {
+      setImportMsg('')
+      let qs = '?layer=' + encodeURIComponent(activeId)
+      if (exportTab === 'terms') {
+        const picked = Object.keys(exportPick).filter((k) => exportPick[k])
+        if (picked.length) qs += '&terms=' + encodeURIComponent(picked.join(','))
+      } else {
+        const picked = Object.keys(exportSkillPick).filter((k) => exportSkillPick[k])
+        qs += '&entries=none&skills=' + encodeURIComponent(picked.join(','))
+      }
+      const data = await getJson('/dsh-term-dict/api/export' + qs)
+      const blob = new Blob([String(data.content || '')], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = String(data.filename || '词条包.md')
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setExportOpen(false)
+    } catch (e) {
+      setImportMsg('导出失败：' + String((e && e.message) || e))
+    }
+  }
+
+  /** 选一个词条包文件，读文本并先做一次预览（不写盘）。 */
+  async function pickImportFile(e) {
+    const file = e.target.files && e.target.files[0]
+    e.target.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result || '')
+      setImportText(text)
+      setImportReport(null)
+      setImportMsg('')
+      void previewImport(text)
+    }
+    reader.readAsText(file, 'utf-8')
+  }
+
+  async function previewImport(text) {
+    setImportBusy(true)
+    try {
+      const data = await postJson('/dsh-term-dict/api/import', { content: text, apply: false, layer: activeId })
+      setImportReport(data)
+    } catch (e) {
+      setImportMsg('预览失败：' + String((e && e.message) || e))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  async function applyImport() {
+    if (!importText) return
+    setImportBusy(true)
+    try {
+      const data = await postJson('/dsh-term-dict/api/import', { content: importText, apply: true, overwrite: importOverwrite, layer: activeId })
+      setImportMsg('已导入 ' + String(data.written || 0) + ' 条词条' + (data.skipped ? '，跳过重名 ' + data.skipped + ' 条' : '')
+        + (data.skills && data.skills.total ? '；技能 ' + data.skills.written + ' 个' + (data.skills.skipped ? '（跳过重名 ' + data.skills.skipped + '）' : '') : ''))
+      setImportReport(null)
+      setImportText('')
+      void loadList(true)
+      void loadSkills()
+    } catch (e) {
+      setImportMsg('导入失败：' + String((e && e.message) || e))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  async function loadSkills() {
+    try {
+      const data = await getJson('/dsh-term-dict/api/skills')
+      setSkills(Array.isArray(data.skills) ? data.skills : [])
+      setSkillsError(null)
+    } catch (e) {
+      setSkillsError(String((e && e.message) || e))
+    }
+  }
+
+  /** 展开／收起一个技能的详情；正文要在详情里再点「展开正文」才读。 */
+  function openSkill(skill) {
+    if (skillOpen === skill.path) {
+      setSkillOpen(null)
+      setSkillExpanded(null)
+      setSkillText('')
+      return
+    }
+    setSkillOpen(skill.path)
+    setSkillExpanded(null)
+    setSkillText('')
+    setSkillSaved(false)
+  }
+
+  /** 读技能正文（点了「展开正文」才走）。 */
+  async function loadSkillText(skill) {
+    if (skillExpanded === skill.path) { setSkillExpanded(null); return }
+    setSkillExpanded(skill.path)
+    setSkillLoading(true)
+    try {
+      const data = await getJson('/dsh-term-dict/api/skill?path=' + encodeURIComponent(skill.path))
+      setSkillText(typeof data.content === 'string' ? data.content : '')
+    } catch (e) {
+      setSkillsError(String((e && e.message) || e))
+    } finally {
+      setSkillLoading(false)
+    }
+  }
+
+  /** 把技能正文写回原文件（后端写前留 .bak）。 */
+  async function saveSkill() {
+    if (!skillOpen) return
+    setSkillSaving(true)
+    try {
+      await postJson('/dsh-term-dict/api/skill', { path: skillOpen, content: skillText })
+      setSkillSaved(true)
+      void loadSkills()
+    } catch (e) {
+      setSkillsError(String((e && e.message) || e))
+    } finally {
+      setSkillSaving(false)
+    }
+  }
+
+  /** 保存技能的名字与别称：写回 frontmatter 的 name / aliases（后端写前留 .bak）。 */
+  async function saveSkillMeta(skill) {
+    const name = skillNameDraft[skill.path] !== undefined ? skillNameDraft[skill.path] : (skill.name || '')
+    const aliases = skillAliasDraft[skill.path] !== undefined ? skillAliasDraft[skill.path] : (skill.aliases || '')
+    try {
+      await postJson('/dsh-term-dict/api/skill/meta', { path: skill.path, name, aliases })
+      setSkillNameDraft((p) => { const next = Object.assign({}, p); delete next[skill.path]; return next })
+      setSkillAliasDraft((p) => { const next = Object.assign({}, p); delete next[skill.path]; return next })
+      void loadSkills()
+    } catch (e) {
+      setSkillsError('保存失败：' + String((e && e.message) || e))
+    }
+  }
+
+  /** 删除一个技能：确认后调后端删除（后端删前留 .bak）。 */
+  async function removeSkill(skill) {
+    const ok = window.confirm('删除技能「' + skill.name + '」？会删掉它的文件，不能撤销。')
+    if (!ok) return
+    try {
+      await postJson('/dsh-term-dict/api/skill/delete', { path: skill.path })
+      setSkillOpen(null)
+      setSkillExpanded(null)
+      void loadSkills()
+    } catch (e) {
+      setSkillsError('删除失败：' + String((e && e.message) || e))
+    }
+  }
 
   async function loadList(opts) {
     const silent = Boolean(opts && opts.silent)
@@ -1228,6 +1444,7 @@ export function TermDictSection() {
 
   useEffect(() => {
     void loadList()
+    void loadSkills()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1671,7 +1888,8 @@ export function TermDictSection() {
               </label>
             ) : null}
 
-            <p className="td-sect">{'灌注的模式'}</p>            <div className="td-srow td-srow-top">
+            <p className="td-sect">{'灌注的模式'}</p>
+            <div className="td-srow td-srow-top">
               <span className="td-slabel">{'限定模式'}</span>
               <span className="td-sfield td-sfield-col">
                 <span className="td-hint">{'全不勾＝只灌注通用会话（没有模式或判不出模式）；勾了就只在这些模式里灌注——其余模式（含新建的）既不注入词条，也看不到字典工具。'}</span>
@@ -2251,11 +2469,194 @@ export function TermDictSection() {
               />
             )
             : <span className="td-hint">{'原文视图：改完离开输入框即落盘。'}</span>}
+          <div className="td-tools">
+            <button type="button" className="td-btn" onClick={() => { setExportPick({}); setExportSkillPick({}); setExportOpen(true) }}>{'导出'}</button>
+            <button
+              type="button"
+              className="td-btn"
+              onClick={() => {
+                setView('terms')
+                setImportOpen(true)
+                setImportMsg('')
+                setImportReport(null)
+                if (importFileRef.current) importFileRef.current.click()
+              }}
+            >
+              {'导入'}
+            </button>
+            <input
+              ref={importFileRef}
+              type="file"
+              accept=".md,text/markdown,text/plain"
+              style={{ display: 'none' }}
+              onChange={(e) => void pickImportFile(e)}
+            />
+          </div>
           <div className="td-tabs">
             <button type="button" className="td-tab" aria-selected={view === 'terms'} onClick={() => setView('terms')}>{'词条'}</button>
             <button type="button" className="td-tab" aria-selected={view === 'raw'} onClick={() => setView('raw')}>{'原文'}</button>
           </div>
         </div>
+
+        {importOpen && view === 'terms'
+          ? (
+            <div className="td-importbox">
+              {importReport
+                ? (
+                  <div className="td-importreport">
+                    {((importReport.layers || []).length || (importReport.skills && importReport.skills.total))
+                      ? <p className="td-hint">{'导入到：' + ((active && active.label) || '')}</p>
+                      : null}
+                    {(importReport.layers || []).map((l) => (
+                      <p key={l.id} className="td-hint">
+                        {l.id + '：共 ' + l.total + ' 条，新增 ' + l.fresh + '，重名 ' + l.dups.length
+                          + (l.dups.length ? '（' + l.dups.slice(0, 6).join('、') + '）' : '')}
+                      </p>
+                    ))}
+                    {importReport.skills && importReport.skills.total > 0
+                      ? (
+                        <p className="td-hint">
+                          {'技能：共 ' + importReport.skills.total + ' 个，可写入 ' + importReport.skills.written + '，重名 ' + importReport.skills.skipped
+                            + (importReport.skills.dups.length ? '（' + importReport.skills.dups.slice(0, 6).join('、') + '）' : '')}
+                        </p>
+                      )
+                      : null}
+                    <div className="td-skillactions">
+                      <label className="td-rlabel">
+                        <input type="checkbox" checked={importOverwrite} onChange={(e) => setImportOverwrite(e.target.checked)} />
+                        {' 重名覆盖'}
+                      </label>
+                      <button type="button" className="td-btn primary" disabled={importBusy} onClick={() => void applyImport()}>
+                        {importBusy ? '导入中…' : '确认导入'}
+                      </button>
+                      <button type="button" className="td-btn" onClick={() => { setImportReport(null); setImportText('') }}>
+                        {'取消'}
+                      </button>
+                      <span className="td-hint">{'导入后写盘前会留 .bak'}</span>
+                    </div>
+                  </div>
+                )
+                : null}
+              {importBusy && !importReport ? <p className="td-hint">{'读取中…'}</p> : null}
+              {!importReport && !importBusy && !importMsg ? <p className="td-hint">{'还没选文件——点上方工具栏的「导入」重新选。'}</p> : null}
+              {importMsg ? <p className="td-hint">{importMsg}</p> : null}
+            </div>
+          )
+          : null}
+
+        {exportOpen
+          ? (
+            <div className="td-modal" role="dialog" aria-modal="true">
+              <div className="td-modalcard">
+                <div className="td-modalhead">
+                  <span className="td-modaltitle">
+                    {'导出' + (exportTab === 'terms' ? '词条' : '技能') + ' · ' + ((active && active.label) || '')}
+                  </span>
+                  <div className="td-tabs">
+                    <button type="button" className="td-tab" aria-selected={exportTab === 'terms'} onClick={() => setExportTab('terms')}>{'词条'}</button>
+                    <button type="button" className="td-tab" aria-selected={exportTab === 'skills'} onClick={() => setExportTab('skills')}>{'技能'}</button>
+                  </div>
+                  <button type="button" className="td-btn" onClick={() => setExportOpen(false)}>{'关闭'}</button>
+                </div>
+                <div className="td-modallist">
+                  {exportTab === 'terms'
+                    ? (terms.length === 0
+                      ? <p className="td-hint">{'这一层还没有词条。'}</p>
+                      : (() => {
+                        const ORDER = ['已确认', '部分确认', '待观察', '已废']
+                        const buckets = new Map()
+                        for (const t of terms) {
+                          const k = String(t.fields['状态'] || '其他')
+                          if (!buckets.has(k)) buckets.set(k, [])
+                          buckets.get(k).push(t)
+                        }
+                        const keys = ORDER.filter((k) => buckets.has(k))
+                          .concat(Array.from(buckets.keys()).filter((k) => ORDER.indexOf(k) === -1))
+                        return keys.map((k) => (
+                          <Fragment key={'pick:' + k}>
+                            <div className="td-pickgroup">
+                              <span>{k}</span>
+                              <span className="td-pickgroupnum">{buckets.get(k).length}</span>
+                            </div>
+                            {buckets.get(k).map((t) => (
+                              <label key={t.term} className="td-pick">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(exportPick[t.term])}
+                                  onChange={() => setExportPick((p) => Object.assign({}, p, { [t.term]: !p[t.term] }))}
+                                />
+                                <span>{t.term}</span>
+                              </label>
+                            ))}
+                          </Fragment>
+                        ))
+                      })())
+                    : (skills.length === 0
+                      ? <p className="td-hint">{'字典里还没有技能。'}</p>
+                      : [
+                        { key: 'general', label: '通用技能' },
+                        { key: 'tasks', label: '任务技能' },
+                      ].map((g) => {
+                        const list = skills.filter((s) => s.group === g.key)
+                        if (!list.length) return null
+                        return (
+                          <Fragment key={'skpick:' + g.key}>
+                            <div className="td-pickgroup">
+                              <span>{g.label}</span>
+                              <span className="td-pickgroupnum">{list.length}</span>
+                            </div>
+                            {list.map((s) => (
+                              <label key={s.path} className="td-pick">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(exportSkillPick[s.path])}
+                                  onChange={() => setExportSkillPick((p) => Object.assign({}, p, { [s.path]: !p[s.path] }))}
+                                />
+                                <span>{s.name}</span>
+                              </label>
+                            ))}
+                          </Fragment>
+                        )
+                      }))}
+                </div>
+                <div className="td-modalfoot">
+                  <button
+                    type="button"
+                    className="td-btn"
+                    onClick={() => {
+                      if (exportTab === 'terms') {
+                        const next = {}
+                        for (const t of terms) next[t.term] = true
+                        setExportPick(next)
+                      } else {
+                        const next = {}
+                        for (const s of skills) next[s.path] = true
+                        setExportSkillPick(next)
+                      }
+                    }}
+                  >
+                    {'全选'}
+                  </button>
+                  <button
+                    type="button"
+                    className="td-btn"
+                    onClick={() => { if (exportTab === 'terms') setExportPick({}); else setExportSkillPick({}) }}
+                  >
+                    {'清空'}
+                  </button>
+                  <span className="td-hint">
+                    {exportTab === 'terms'
+                      ? '已选 ' + Object.keys(exportPick).filter((k) => exportPick[k]).length + ' / ' + terms.length + '（不选＝整层）'
+                      : '已选 ' + Object.keys(exportSkillPick).filter((k) => exportSkillPick[k]).length + ' / ' + skills.length + '（不选＝全部技能）'}
+                  </span>
+                  <button type="button" className="td-btn primary" onClick={() => void doExport()}>
+                    {exportTab === 'terms' ? '导出词条' : '导出技能'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+          : null}
 
         {view === 'terms'
           ? (
@@ -2271,6 +2672,109 @@ export function TermDictSection() {
               {!doc.loading && shown.length === 0 && !adding
                 ? <p className="td-hint">{keyword ? '没有匹配的词条。' : '这一层还没有词条，点下面的「＋ 新建词条」加一条。'}</p>
                 : null}
+
+              {(() => {
+                const isGeneral = Boolean(active && active.kind === 'general')
+                const layerSlug = active ? String(active.slug || active.id || '') : ''
+                const layerSkills = skills.filter((s) => {
+                  if (s.group === 'general') return isGeneral
+                  if (!active || isGeneral) return false
+                  return !s.task || s.task === layerSlug
+                })
+                if (layerSkills.length === 0 && skillsError === null) return null
+                const skillFolded = Boolean(collapsedStatus['技能'])
+                return (
+                  <Fragment>
+                    <div className="td-group">
+                      <button
+                        type="button"
+                        className="td-groupbtn"
+                        aria-expanded={!skillFolded}
+                        title={skillFolded ? '展开这一组' : '收起这一组'}
+                        onClick={() => setCollapsedStatus((c) => Object.assign({}, c, { '技能': !c['技能'] }))}
+                      >
+                        <span>{skillFolded ? '▸ ' : '▾ '}{'技能'}</span>
+                        <span className="td-groupnum">{layerSkills.length}</span>
+                      </button>
+                    </div>
+                    {skillsError !== null ? <p className="td-error" role="alert">{skillsError}</p> : null}
+                    {skillFolded ? null : layerSkills.map((s) => (
+                      <Fragment key={s.path}>
+                        <button
+                          type="button"
+                          className="td-entry"
+                          aria-current={skillOpen === s.path ? 'true' : undefined}
+                          title={'点一下看正文：' + s.category}
+                          onClick={() => void openSkill(s)}
+                        >
+                          <span className="td-entryname">{s.name}</span>
+                          <span className="td-entrymeta">
+                            <span className="td-caret" aria-hidden="true">{skillOpen === s.path ? '⌄' : '›'}</span>
+                          </span>
+                        </button>
+                        {skillOpen === s.path
+                          ? (
+                            <div className="td-skillbox">
+                              {s.description ? <p className="td-skilldesc">{s.description}</p> : null}
+                              <div className="td-field">
+                                <span className="td-fieldlabel">{'名字'}</span>
+                                <input
+                                  className="td-input"
+                                  spellCheck={false}
+                                  value={skillNameDraft[s.path] !== undefined ? skillNameDraft[s.path] : (s.name || '')}
+                                  onChange={(e) => setSkillNameDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
+                                />
+                                <button type="button" className="td-btn" onClick={() => void saveSkillMeta(s)}>{'保存名字'}</button>
+                              </div>
+                              <div className="td-field">
+                                <span className="td-fieldlabel">{'别称'}</span>
+                                <input
+                                  className="td-input"
+                                  placeholder="逗号分隔，如 拆书、解书（这几个叫法也搜得到它）"
+                                  spellCheck={false}
+                                  value={skillAliasDraft[s.path] !== undefined ? skillAliasDraft[s.path] : (s.aliases || '')}
+                                  onChange={(e) => setSkillAliasDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
+                                />
+                              </div>
+                              <div className="td-skillfoot">
+                                <button type="button" className="td-btn" onClick={() => void loadSkillText(s)}>
+                                  {skillExpanded === s.path ? '收起正文' : '展开正文'}
+                                </button>
+                                <button type="button" className="td-btn" onClick={() => void removeSkill(s)}>
+                                  {'删除'}
+                                </button>
+                                <span className="td-skillpath" title={s.rel}>{s.rel}</span>
+                              </div>
+                              {skillExpanded === s.path
+                                ? (skillLoading
+                                  ? <p className="td-hint">{'读取中…'}</p>
+                                  : (
+                                    <Fragment>
+                                      <textarea
+                                        className="td-input td-skilltext"
+                                        spellCheck={false}
+                                        value={skillText}
+                                        onChange={(e) => { setSkillText(e.target.value); setSkillSaved(false) }}
+                                      />
+                                      <div className="td-skillactions">
+                                        <button type="button" className="td-btn primary" disabled={skillSaving} onClick={() => void saveSkill()}>
+                                          {skillSaving ? '保存中…' : '保存正文'}
+                                        </button>
+                                        <span className="td-hint">{skillSaved ? '已保存' : ''}</span>
+                                      </div>
+                                    </Fragment>
+                                  ))
+                                : null}
+                            </div>
+                          )
+                          : null}
+                      </Fragment>
+                    ))}
+                  </Fragment>
+                )
+              })()}
 
               {groups.map((g) => {
                 const folded = Boolean(collapsedStatus[g.key])
