@@ -3,10 +3,11 @@
  * 打包成 lib/client.js（window.__ModuleLoader__.load({id,factory}) 格式，id 必须等于包名）。
  * 数据走宿主 dsh-term-dict 的 HTTP 路由（list / read / write / rename），面板与文件之间只有这一个接口。
  *
- * 版式（2026-11-07 第四版）：
- *   左栏名册（通用 / 任务层 分组，行右小数字）→ 右栏标题行（层名 + 重命名 / 结构 / 设置）
- *   → 搜索 + 词条/原文 → 扁平的词条列表（点一条就地展开编辑卡，每个字段带标签）→ 底部文件与保存状态。
- *   低频操作收进二级：挪层是编辑卡里的一个下拉，跨层搜索折叠成列表下的一条。
+ * 版式（2026-12-26 第五版，沿用四段式并按 824px 设置弹窗实测宽度收密度）：
+ *   左名册（140px 吸顶窄栏，通用 / 任务层分组，行右小数字）→ 右栏标题行（层名＋条数＋工作空间，右上 ＋新建 / 结构 / 设置）
+ *   → 内容框（顶部搜索＋导出/导入＋词条/原文分段开关；技能组排在最前，词条按状态分组跟在后面，每行名字＋一行摘要）
+ *   → 底部文件路径与保存状态。点词条就地展开编辑卡（类型/位置下拉，字段行高随内容，删除与保存在卡底）。
+ *   低频操作收进二级：挪层是编辑卡里的下拉，跨层搜索折叠在列表下的一条。
  *
  * 交互：任务层可改名——显示名写回表头「任务类型」行，文件名＝dict\domains\<slug>.md 可一起改；
  *   改完重新拉名册并选中新 id。词条级改动先在浏览器重写整篇文本，再整篇写回。
@@ -51,249 +52,301 @@ function friendlyHostError(e) {
 }
 
 const CSS = `
-.td-root { display:flex; gap:30px; align-items:flex-start; width:100%; font-size:13px; line-height:1.55;
+.td-root, .td-root *, .td-root *::before, .td-root *::after { box-sizing:border-box; }
+.td-root { display:flex; gap:14px; align-items:flex-start; width:100%; font-size:13px; line-height:1.55;
   color:var(--dsw-alias-label-primary); }
-.td-roster { flex:0 0 196px; display:flex; flex-direction:column; gap:1px; }
-.td-grouplabel { margin:16px 0 6px 10px; font-size:11px; color:var(--dsw-alias-label-primary); }
+.td-root button, .td-root input, .td-root select, .td-root textarea { font-family:inherit; }
+
+/* 1. 左名册：窄栏吸顶，浅底＋发丝框表示选中，悬停与选中在白底上都看得见 */
+.td-roster { flex:0 0 140px; display:flex; flex-direction:column; gap:2px; position:sticky; top:0;
+  max-height:calc(100vh - 150px); overflow-y:auto; padding:2px 0; }
+.td-grouplabel { margin:12px 0 4px 10px; font-size:11px; font-weight:500; letter-spacing:.02em;
+  color:var(--dsw-alias-label-tertiary); }
 .td-grouplabel:first-child { margin-top:2px; }
-.td-row { display:flex; align-items:center; gap:2px; width:100%; border-radius:6px; }
-.td-row:hover { background:var(--dsw-alias-bg-layer-1); }
-.td-row[aria-current="true"] { background:var(--dsw-alias-bg-layer-2); }
+.td-row { display:flex; align-items:center; gap:0; width:100%; border-radius:var(--dsw-radius-sm); }
+.td-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.td-row[aria-current="true"] { background:var(--dsw-alias-interactive-bg-hover);
+  box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2); }
 .td-row[aria-current="true"] .td-rowmain { font-weight:600; }
-.td-rowmain { flex:1 1 auto; min-width:0; display:flex; justify-content:space-between; align-items:center; gap:8px;
-  padding:6px 6px 6px 10px; border:0; border-radius:6px; background:none; color:inherit;
-  font:inherit; text-align:left; cursor:pointer; }
-.td-rowdel { flex:0 0 auto; padding:0 5px; border:0; background:none; color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:13px; line-height:1; cursor:pointer; opacity:0; }
-.td-row:hover .td-rowdel, .td-row[aria-current="true"] .td-rowdel { opacity:.6; }
-.td-rowdel:hover { color:var(--dsw-alias-state-error-primary); opacity:1; }
-.td-confirm { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;
-  margin:0; padding:8px 10px; border:1px solid var(--dsw-alias-state-error-primary); border-radius:6px;
-  background:var(--dsw-alias-bg-layer-1); font-size:12px; line-height:1.6; }
-.td-num { font-size:12px; font-weight:400; color:var(--dsw-alias-label-primary); }
-.td-newlayer { display:flex; flex-direction:column; gap:4px; padding:4px 6px; }
-.td-newlayerbtn { margin:2px 6px; padding:2px 0; text-align:left; }
-.td-pane { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:14px; }
-.td-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; }
-.td-title { margin:0; font-size:15px; font-weight:600; line-height:1.3; }
-.td-titlebtn { display:block; margin:0; padding:0; border:0; border-radius:4px; background:none; color:inherit;
-  font:inherit; font-size:15px; font-weight:600; line-height:1.3; text-align:left; cursor:pointer; }
-.td-titlebtn:hover { text-decoration:underline dotted var(--dsw-alias-border-l2); text-underline-offset:3px; }
-.td-titlewrap { min-width:0; }
-.td-inline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.td-titleinput { width:240px; max-width:100%; padding:2px 6px; border:1px solid var(--dsw-alias-border-l1);
-  border-radius:6px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:15px; font-weight:600; }
+.td-rowmain { flex:1 1 auto; min-width:0; display:flex; justify-content:space-between; align-items:center; gap:6px;
+  padding:6px 4px 6px 10px; border:0; border-radius:var(--dsw-radius-sm); background:none; color:inherit;
+  font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+.td-rname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.td-num { flex:0 0 auto; font-size:11px; font-weight:400; color:var(--dsw-alias-label-tertiary); font-variant-numeric:tabular-nums; }
+.td-rowdel { flex:0 0 auto; width:20px; height:20px; margin-right:3px; padding:0; border:0; border-radius:4px;
+  background:none; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:13px; line-height:20px;
+  text-align:center; cursor:pointer; opacity:0; }
+.td-row:hover .td-rowdel, .td-row:focus-within .td-rowdel, .td-row[aria-current="true"] .td-rowdel { opacity:1; }
+.td-rowdel:hover { color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-interactive-bg-hover-danger); }
+.td-newlayer { display:flex; flex-direction:column; gap:6px; padding:4px 2px; }
+.td-newlayerbtn { margin:4px 2px 0; justify-content:flex-start; }
+.td-rlabel { font-size:12px; color:var(--dsw-alias-label-secondary); white-space:nowrap; }
+
+/* 右栏通用排版与文字动作 */
+.td-pane { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:10px; }
+.td-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.td-titlewrap { min-width:0; flex:1 1 auto; }
+.td-title { margin:0; font-size:15px; font-weight:600; line-height:1.35; }
+.td-titlebtn { display:block; max-width:100%; margin:0; padding:0; border:0; border-radius:4px; background:none; color:inherit;
+  font:inherit; font-size:15px; font-weight:600; line-height:1.35; text-align:left; cursor:pointer;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.td-titlebtn:hover { text-decoration:underline dotted var(--dsw-alias-border-l3); text-underline-offset:3px; }
+.td-titleinput { width:220px; max-width:100%; height:30px; padding:2px 8px; border:1px solid var(--dsw-alias-border-l2);
+  border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
+  font:inherit; font-size:14px; font-weight:600; }
 .td-titleinput:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
-.td-sub { margin:3px 0 0; font-size:12px; color:var(--dsw-alias-label-primary); }
-.td-wsline { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.td-wspick { display:flex; flex-direction:column; gap:4px; padding:8px 10px; max-height:220px; overflow:auto;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); }
-.td-wsopt { display:flex; align-items:center; gap:6px; font-size:12px; min-width:0; }
-.td-wsname { white-space:nowrap; }
-.td-wspath { font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-  color:var(--dsw-alias-label-primary); opacity:.75; }
-.td-wscombo { position:relative; display:inline-flex; align-items:center; }
-.td-wsbtn { display:inline-flex; align-items:center; gap:6px; max-width:360px; padding:3px 8px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:6px; background:var(--dsw-alias-bg-base);
-  color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
-.td-wsbtn:hover { border-color:var(--dsw-alias-brand-primary); }
-.td-wssummary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.td-wsinput { display:none; }
-.td-wsdropdown { position:absolute; top:100%; left:0; z-index:30; width:320px; max-height:220px; overflow:auto;
-  margin-top:4px; padding:4px; display:flex; flex-direction:column; gap:2px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-base);
-  box-shadow:0 8px 24px rgba(0,0,0,.16); }
-.td-wsoptbtn { display:flex; flex-direction:column; align-items:flex-start; gap:1px; padding:5px 8px;
-  border:0; border-radius:6px; background:none; color:var(--dsw-alias-label-primary); font:inherit;
-  font-size:11px; text-align:left; cursor:pointer; }
-.td-wsoptbtn:hover { background:var(--dsw-alias-bg-layer-2); }
-.td-headacts { display:flex; gap:16px; align-items:center; padding-top:3px; }
-.td-link { padding:0; border:0; background:none; color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:13px; cursor:pointer; white-space:nowrap; }
-.td-link:hover:not(:disabled) { color:var(--dsw-alias-label-primary); }
-.td-link:disabled { opacity:.45; cursor:default; }
-.td-link.primary { color:var(--dsw-alias-brand-primary); }
-.td-btn { padding:4px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:6px;
-  background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:13px; cursor:pointer; }
-.td-btn:hover:not(:disabled) { border-color:var(--dsw-alias-brand-primary); }
-.td-btn.primary { border-color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-brand-primary); color:#fff; }
-.td-btn:disabled { opacity:.45; cursor:default; }
-.td-rlabel { font-size:12px; color:var(--dsw-alias-label-primary); white-space:nowrap; }
-.td-input { width:140px; max-width:100%; padding:5px 8px; border:1px solid var(--dsw-alias-border-l1);
-  border-radius:6px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:13px; }
+.td-sub { margin:2px 0 0; font-size:12px; color:var(--dsw-alias-label-secondary); }
+.td-headacts { display:flex; gap:2px; align-items:center; flex:0 0 auto; padding-top:1px; }
+.td-inline { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.td-link { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:3px 7px; border:0; border-radius:6px;
+  background:none; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; line-height:1.45;
+  cursor:pointer; white-space:nowrap; }
+.td-link:hover:not(:disabled) { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-interactive-bg-hover); }
+.td-link:disabled { opacity:.4; cursor:default; }
+.td-link.primary { color:var(--dsw-alias-label-primary); font-weight:500; }
+.td-link.danger { color:var(--dsw-alias-state-error-primary); }
+.td-link.danger:hover:not(:disabled) { color:var(--dsw-alias-state-error-primary);
+  background:var(--dsw-alias-interactive-bg-hover-danger); }
+.td-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; height:28px; padding:0 10px;
+  border:0; border-radius:var(--dsw-radius-sm); background:transparent;
+  box-shadow:inset 0 0 0 var(--dsh-hairline-width, 1px) var(--dsw-alias-border-l2);
+  color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1; cursor:pointer; white-space:nowrap; }
+.td-btn:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
+.td-btn.primary { background:var(--dsw-alias-button-primary-fill); color:var(--dsw-alias-label-primary-foreground); box-shadow:none; }
+.td-btn.primary:hover:not(:disabled) { background:var(--dsw-alias-button-primary-hover); }
+.td-btn.danger { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  color:var(--dsw-alias-state-error-primary);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); }
+.td-btn.danger:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent); }
+.td-btn:disabled { opacity:.4; cursor:default; }
+.td-btn.sm { height:26px; padding:0 9px; }
+
+/* 输入控件统一 8px 圆角与 hairline 边框 */
+.td-input { width:140px; max-width:100%; height:28px; padding:0 8px; border:1px solid var(--dsw-alias-border-l2);
+  border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
+  font:inherit; font-size:12px; }
 .td-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
-.td-skillbox { display:flex; flex-direction:column; gap:10px; padding:12px 14px; margin:4px 0 10px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:8px; }
-.td-skilldesc { margin:0; font-size:13px; line-height:1.65; color:var(--dsw-alias-label-primary); opacity:.78; }
-.td-field { display:grid; grid-template-columns:40px 1fr auto; gap:8px; align-items:center; }
-.td-fieldlabel { font-size:12px; opacity:.55; }
-.td-skillfoot { display:flex; align-items:center; gap:8px; padding-top:10px;
-  border-top:1px solid var(--dsw-alias-border-l1); }
-.td-skillpath { margin-left:auto; font-size:11px; opacity:.45; white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis; max-width:48%; }
-.td-field .td-btn, .td-skillfoot .td-btn { white-space:nowrap; }
-.td-skillalias { min-width:0; }
-.td-skilltext { width:100%; min-height:260px; font-family:ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size:12px; line-height:1.55; resize:vertical; }
+.td-numinput { width:96px; }
+.td-select { height:28px; max-width:100%; padding:0 6px; border:1px solid var(--dsw-alias-border-l2);
+  border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
+  font:inherit; font-size:12px; cursor:pointer; }
+.td-select:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.td-select:disabled { opacity:.55; cursor:default; }
+.td-select-sm { width:126px; }
+.td-select-move { width:152px; max-width:100%; }
+.td-line { width:100%; box-sizing:border-box; padding:5px 8px; border:1px solid var(--dsw-alias-border-l2);
+  border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
+  font:inherit; font-size:13px; line-height:1.5; }
+.td-line:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.td-area { width:100%; box-sizing:border-box; min-height:32px; resize:vertical; padding:5px 8px;
+  border:1px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base);
+  color:var(--dsw-alias-label-primary); font-family:inherit; font-size:13px; line-height:1.55; }
+.td-area:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.td-area::placeholder, .td-line::placeholder, .td-input::placeholder { color:var(--dsw-alias-label-tertiary); }
+.td-checklabel { display:inline-flex; align-items:center; gap:4px; font-size:12px;
+  color:var(--dsw-alias-label-secondary); cursor:pointer; white-space:nowrap; }
+.td-checklabel input { margin:0; }
+
+/* 工作空间下拉 */
+.td-wsline { display:flex; align-items:center; gap:2px; flex-wrap:wrap; margin:3px 0 0; }
+.td-wscombo { position:relative; display:inline-flex; align-items:center; min-width:0; max-width:100%; }
+.td-wsbtn { display:inline-flex; align-items:center; gap:4px; max-width:100%; padding:2px 6px; border:0; border-radius:6px;
+  background:none; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+.td-wsbtn:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.td-wssummary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.td-wsdropdown { position:absolute; top:calc(100% + 4px); left:0; z-index:40; width:300px; max-height:260px; overflow:auto;
+  padding:4px; display:flex; flex-direction:column; gap:1px; border:0; border-radius:var(--dsw-radius-sm);
+  background:var(--dsw-alias-bg-base); box-shadow:var(--dsw-elevation-prominent, 0 8px 24px rgba(0,0,0,.16)); }
+.td-wsopt { display:flex; align-items:flex-start; gap:6px; padding:5px 6px; border-radius:6px; font-size:12px;
+  cursor:pointer; min-width:0; }
+.td-wsopt:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.td-wsopt input { flex:0 0 auto; margin:2px 0 0; }
+.td-wsoptxt { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.td-wsname { font-size:12px; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.td-wspath { font-size:11px; color:var(--dsw-alias-label-tertiary); line-height:1.4; word-break:break-all; }
+
+/* 3. 内容框：外框＋顶部工具行＋列表 */
+.td-board { display:flex; flex-direction:column; width:100%; border:1px solid var(--dsw-alias-border-l2);
+  border-radius:var(--dsw-radius-md); background:var(--dsw-alias-bg-base); overflow:hidden; }
+.td-toolbar { display:flex; gap:8px; align-items:center; padding:8px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.td-searchwrap { flex:1 1 auto; min-width:60px; display:flex; align-items:center; gap:6px; height:28px; padding:0 8px;
+  border:1px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-base);
+  color:var(--dsw-alias-label-tertiary); }
+.td-searchwrap:focus-within { border-color:var(--dsw-alias-brand-primary); }
+.td-searchwrap svg { flex:0 0 auto; }
+.td-search { flex:1 1 auto; min-width:0; width:100%; padding:0; border:0; background:none;
+  color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; }
+.td-search:focus { outline:none; }
+.td-search::placeholder { color:var(--dsw-alias-label-tertiary); }
+.td-tools { display:flex; gap:2px; align-items:center; flex:0 0 auto; }
+.td-tabs { display:inline-flex; gap:2px; flex:0 0 auto; padding:2px; border-radius:var(--dsw-radius-sm);
+  background:var(--dsw-alias-interactive-bg-hover); }
+.td-tab { height:22px; padding:0 8px; border:0; border-radius:6px; background:none; color:var(--dsw-alias-label-secondary);
+  font:inherit; font-size:12px; line-height:22px; cursor:pointer; white-space:nowrap; }
+.td-tab:hover { color:var(--dsw-alias-label-primary); }
+.td-tab[aria-selected="true"] { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary);
+  font-weight:500; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+.td-importbox { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border-bottom:1px solid var(--dsw-alias-border-l1);
+  background:var(--dsw-alias-interactive-bg-hover); }
+.td-importreport { display:flex; flex-direction:column; gap:4px; }
+
+/* 列表与分组：组标题退后一档，词条名与一行摘要为主角 */
+.td-list { display:flex; flex-direction:column; padding:4px 6px 8px; }
+.td-group { display:flex; align-items:center; gap:6px; width:100%; margin:8px 0 2px; padding:2px 4px; background:none; }
+.td-group:first-child { margin-top:2px; }
+.td-groupbtn { flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:6px; padding:2px 0; border:0;
+  background:none; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; font-weight:600;
+  text-align:left; cursor:pointer; }
+.td-groupbtn:hover { color:var(--dsw-alias-label-primary); }
+.td-groupcaret { width:12px; flex:0 0 12px; font-size:13px; line-height:1; color:var(--dsw-alias-label-tertiary);
+  display:inline-flex; align-items:center; justify-content:center; transition:transform .12s ease; }
+.td-groupbtn[aria-expanded="true"] .td-groupcaret { transform:rotate(90deg); color:var(--dsw-alias-label-secondary); }
+.td-groupnum { font-size:11px; font-weight:400; color:var(--dsw-alias-label-tertiary); font-variant-numeric:tabular-nums; }
+.td-groupadd { flex:0 0 auto; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:none;
+  color:var(--dsw-alias-label-tertiary); font:inherit; font-size:14px; line-height:22px; text-align:center; cursor:pointer; }
+.td-groupadd:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.td-entry { display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; min-height:32px;
+  padding:5px 8px; border:0; border-radius:var(--dsw-radius-sm); background:none; color:inherit; font:inherit;
+  text-align:left; cursor:pointer; }
+.td-entry:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.td-entry[aria-current="true"] { background:var(--dsw-alias-interactive-bg-hover); }
+.td-entrymain { flex:1 1 auto; min-width:0; display:flex; align-items:baseline; gap:8px; }
+.td-entryname { flex:0 0 auto; max-width:56%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:13px; line-height:1.5; font-weight:400; }
+.td-entry[aria-current="true"] .td-entryname { font-weight:600; }
+.td-entrypreview { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:11px; line-height:1.5; color:var(--dsw-alias-label-tertiary); }
+.td-entrymeta { flex:0 0 auto; display:flex; align-items:center; gap:6px; }
+.td-note { font-size:11px; color:var(--dsw-alias-label-tertiary); white-space:nowrap; }
+.td-caret { font-size:13px; line-height:1; color:var(--dsw-alias-label-tertiary); transition:transform .12s ease; }
+.td-entry[aria-current="true"] .td-caret { transform:rotate(90deg); color:var(--dsw-alias-label-secondary); }
+.td-addrow { display:block; width:100%; box-sizing:border-box; margin:6px 0 2px; padding:7px 8px;
+  border:1px dashed var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); background:none;
+  color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; text-align:center; cursor:pointer; }
+.td-addrow:hover { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-label-primary); }
+.td-other { display:flex; flex-direction:column; gap:2px; margin-top:6px; padding-top:6px;
+  border-top:1px dashed var(--dsw-alias-border-l1); }
+.td-other .td-entry { padding:5px 8px; }
+
+/* 词条编辑卡：头（名称/状态/灌注）→ 属性行（类型/挪层）→ 字段 → 底部动作 */
+.td-card { display:flex; flex-direction:column; gap:9px; margin:4px 2px 10px; padding:12px 14px;
+  border:1px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); background:var(--dsw-alias-bg-base);
+  box-shadow:var(--dsw-elevation-panel, 0 1px 4px rgba(0,0,0,.04)); }
+.td-cardhead { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+.td-cardid { display:flex; align-items:center; gap:6px; min-width:0; flex:1 1 120px; }
+.td-cardtitle { font-size:13px; font-weight:600; color:var(--dsw-alias-label-primary); overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
+.td-kindtag { flex:0 0 auto; font-size:11px; line-height:18px; padding:0 6px; border-radius:4px;
+  background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); }
+.td-cardacts { display:flex; gap:10px; align-items:center; flex-wrap:wrap; flex:0 0 auto; }
+.td-cardmeta { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding-bottom:9px;
+  border-bottom:1px solid var(--dsw-alias-border-l1); }
+.td-metaitem { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-secondary); min-width:0; }
+.td-frow { display:grid; grid-template-columns:64px minmax(0,1fr); gap:10px; align-items:start; }
+.td-flabel { padding-top:6px; font-size:12px; color:var(--dsw-alias-label-secondary); white-space:nowrap; line-height:1.5; }
+.td-cardfoot { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
+  padding-top:9px; border-top:1px solid var(--dsw-alias-border-l1); }
+.td-footgrp { display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; }
+
+/* 技能详情卡 */
+.td-skillbox { display:flex; flex-direction:column; gap:8px; margin:2px 2px 10px; padding:12px 14px;
+  border:1px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md); background:var(--dsw-alias-bg-base); }
+.td-skilldesc { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary); }
+.td-skillrow { display:grid; grid-template-columns:64px minmax(0,1fr) auto; gap:8px; align-items:center; }
+.td-fieldlabel { font-size:12px; color:var(--dsw-alias-label-secondary); }
+.td-skillfoot { display:flex; align-items:center; gap:8px; padding-top:8px; border-top:1px solid var(--dsw-alias-border-l1); }
+.td-skillpath { margin-left:auto; min-width:0; font-size:11px; color:var(--dsw-alias-label-tertiary); white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; max-width:56%; }
+.td-skilltext { width:100%; min-height:240px; font-family:var(--ds-font-family-code, ui-monospace, Consolas, monospace);
+  font-size:12px; line-height:1.6; resize:vertical; }
 .td-skillactions { display:flex; gap:8px; align-items:center; margin-top:6px; }
-.td-settings { display:flex; flex-direction:column; gap:10px; max-width:640px; }
-.td-split { display:flex; gap:16px; align-items:flex-start; width:100%; }
-.td-slist { flex:0 0 180px; display:flex; flex-direction:column; gap:1px;
-  border-right:1px solid var(--dsw-alias-border-l1); padding-right:12px; }
-.td-sitem { display:flex; justify-content:space-between; align-items:center; gap:8px;
-  padding:4px 8px; border:1px solid transparent; border-radius:6px; background:none;
-  color:inherit; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
-.td-sitem:hover { background:var(--dsw-alias-bg-layer-2); }
-.td-sitem.on { border-color:var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); font-weight:600; }
-.td-sdetail { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:8px; }
-.td-sect { margin:12px 0 0; font-size:12px; color:var(--dsw-alias-label-primary); }
-.td-srow { display:grid; grid-template-columns:84px minmax(0,1fr); gap:12px; align-items:center; }
-.td-srow-top { align-items:start; }
-.td-slabel { font-size:12px; color:var(--dsw-alias-label-primary); white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis; line-height:1.6; }
-.td-srow-top .td-slabel { padding-top:7px; }
-.td-sfield { display:flex; align-items:center; gap:8px; min-width:0; }
-.td-sfield-col { flex-direction:column; align-items:stretch; gap:5px; }
-.td-unit { font-size:12px; color:var(--dsw-alias-label-primary); }
-.td-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-.td-lock { font-size:11px; color:var(--dsw-alias-label-primary); padding:0 2px; }
-.td-typegrid { display:grid; align-items:center; gap:8px 6px; width:100%; min-width:0; }
-.td-typehead { padding-bottom:1px; }
-.td-typecol { font-size:12px; font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 结构页表格 */
+.td-sect { margin:10px 0 0; font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.td-sect-first { margin-top:2px; }
+.td-tcard { width:100%; border:1px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-md);
+  background:var(--dsw-alias-bg-base); overflow:hidden; }
 .td-table { width:100%; border-collapse:collapse; }
-.td-table th { padding:6px 8px; text-align:left; font-weight:400; font-size:12px;
-  color:var(--dsw-alias-label-primary); border-bottom:1px solid var(--dsw-alias-border-l1); white-space:nowrap; }
-.td-table td { padding:5px 8px; border-bottom:1px solid var(--dsw-alias-border-l1); font-size:13px; vertical-align:middle; }
-.td-tdname { white-space:nowrap; width:1%; }
+.td-table th { padding:7px 10px; text-align:left; font-weight:500; font-size:12px; color:var(--dsw-alias-label-secondary);
+  background:var(--dsw-alias-interactive-bg-hover); border-bottom:1px solid var(--dsw-alias-border-l1); white-space:nowrap; }
+.td-table td { padding:5px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); font-size:12px; vertical-align:middle; }
+.td-table tbody tr:last-child td { border-bottom:0; }
+.td-tdname { white-space:nowrap; width:1%; color:var(--dsw-alias-label-primary); }
 .td-tdact { white-space:nowrap; text-align:right; width:1%; }
-.td-th-center, .td-td-center { text-align:center; }
-.td-cell { width:100%; box-sizing:border-box; padding:2px 4px; border:1px solid transparent; border-radius:4px;
-  background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:13px; }
-.td-cell:hover { border-color:var(--dsw-alias-border-l1); }
+.td-tdact .td-inline { flex-wrap:nowrap; gap:4px; }
+.td-th-center, .td-td-center { text-align:center; width:1%; white-space:nowrap; }
+.td-cell { width:100%; box-sizing:border-box; padding:3px 6px; border:1px solid transparent; border-radius:6px;
+  background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; }
+.td-cell:hover { border-color:var(--dsw-alias-border-l2); }
 .td-cell:focus { outline:none; border-color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-base); }
-select.td-cell { padding:1px 2px; }
-.td-checkmark { color:var(--dsw-alias-label-primary); }
-.td-check { display:flex; align-items:center; gap:4px; min-width:0; font-size:12px;
-  color:var(--dsw-alias-label-primary); }
-.td-check input { flex:0 0 auto; }
+.td-checkmark { color:var(--dsw-alias-label-tertiary); font-size:12px; }
+.td-lock { font-size:11px; color:var(--dsw-alias-label-tertiary); padding:0 2px; }
+.td-tddesc { font-size:11px; font-weight:400; line-height:1.4; color:var(--dsw-alias-label-tertiary); }
+.td-offtag { display:inline-block; margin-left:6px; padding:0 5px; border-radius:4px; line-height:17px;
+  background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-tertiary); font-size:10px; vertical-align:middle; }
+.td-iconbtn { width:22px; height:22px; padding:0; border:0; border-radius:4px; background:none;
+  color:var(--dsw-alias-label-tertiary); font-size:14px; line-height:22px; text-align:center; cursor:pointer; }
+.td-iconbtn:hover { color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-interactive-bg-hover-danger); }
+
+/* 删除确认（全站统一一处定义） */
+.td-confirm { display:flex; flex-direction:column; gap:7px; margin:0; padding:10px 12px;
+  border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent); border-radius:var(--dsw-radius-sm);
+  background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-base));
+  font-size:12px; line-height:1.6; color:var(--dsw-alias-label-primary); }
+.td-confirm-title { font-size:12px; font-weight:600; color:var(--dsw-alias-state-error-primary); }
+.td-pending { font-size:12px; color:var(--dsw-alias-state-error-primary); line-height:1.6; }
+
+/* 高级设置表单 */
+.td-settings { display:flex; flex-direction:column; gap:10px; width:100%; }
+.td-srow { display:grid; grid-template-columns:88px minmax(0,1fr); gap:12px; align-items:center; }
+.td-srow-top { align-items:start; }
+.td-slabel { font-size:12px; color:var(--dsw-alias-label-primary); white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; line-height:1.6; }
+.td-srow-top .td-slabel { padding-top:4px; }
+.td-sfield { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
+.td-sfield-col { flex-direction:column; align-items:stretch; gap:6px; }
+.td-unit { font-size:12px; color:var(--dsw-alias-label-secondary); }
+.td-chips { display:flex; flex-wrap:wrap; gap:5px 14px; align-items:center; }
+.td-check { display:inline-flex; align-items:center; gap:5px; min-width:0; font-size:12px;
+  color:var(--dsw-alias-label-primary); cursor:pointer; }
+.td-check input { flex:0 0 auto; margin:0; }
 .td-checkname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .td-check-lock { min-width:0; overflow:hidden; white-space:nowrap; }
-.td-chip { display:inline-flex; align-items:center; gap:2px; padding:1px 2px 1px 8px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:999px; font-size:11px;
-  color:var(--dsw-alias-label-primary); }
-.td-chipx { border:0; background:none; color:var(--dsw-alias-label-primary); font:inherit;
-  font-size:12px; line-height:1; padding:0 4px; cursor:pointer; }
-.td-chipx:hover { color:var(--dsw-alias-state-error-primary); }
-.td-pending { font-size:12px; color:var(--dsw-alias-state-error-primary); line-height:1.7; }
-.td-confirm { display:flex; flex-direction:column; gap:6px; padding:8px 10px;
-  border:1px solid var(--dsw-alias-state-error-primary); border-radius:6px;
-  background:var(--dsw-alias-bg-layer-1); font-size:11px; line-height:1.7; }
-.td-confirm-title { font-size:12px; font-weight:600; }
-.td-link.danger { color:var(--dsw-alias-state-error-primary); }
-.td-btn.danger { border-color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-state-error-primary); color:#fff; }
-.td-tddesc { font-size:11px; font-weight:400; line-height:1.5; }
-.td-iconbtn { padding:0 4px; border:0; background:none; color:var(--dsw-alias-label-primary);
-  opacity:.5; font-size:14px; line-height:1; cursor:pointer; }
-.td-iconbtn:hover { opacity:1; color:var(--dsw-alias-state-error-primary); }
-.td-pendinglist { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin:0; font-size:12px; }
-.td-pendingitem { display:inline-flex; align-items:center; gap:4px; }
-.td-numinput { width:96px; }
-.td-toolbar { display:flex; gap:14px; align-items:center; border-bottom:1px solid var(--dsw-alias-border-l1);
-  padding-bottom:8px; }
-.td-search { flex:1 1 auto; min-width:0; padding:4px 0; border:0;
-  border-bottom:1px solid var(--dsw-alias-border-l1); background:none; color:inherit;
-  font:inherit; font-size:12px; }
-.td-search:focus { outline:none; border-bottom-color:var(--dsw-alias-brand-primary); }
-.td-tools { display:flex; gap:6px; align-items:center; margin-left:auto; }
-.td-modal { position:fixed; inset:0; background:rgba(0,0,0,.28); display:flex; align-items:center;
-  justify-content:center; z-index:60; }
+
+/* 导出弹窗 */
+.td-modal { position:fixed; inset:0; background:var(--dsw-alias-bg-mask-1, rgba(0,0,0,.24)); display:flex;
+  align-items:center; justify-content:center; z-index:60; }
 .td-modalcard { width:min(520px, 92vw); max-height:76vh; display:flex; flex-direction:column;
-  background:var(--dsw-alias-bg-base); border:1px solid var(--dsw-alias-border-l1); border-radius:10px;
-  box-shadow:0 12px 40px rgba(0,0,0,.18); }
+  background:var(--dsw-alias-bg-layer-2); border:0; border-radius:var(--dsw-radius-md);
+  box-shadow:var(--dsw-elevation-prominent, 0 12px 40px rgba(0,0,0,.2)); overflow:hidden; }
 .td-modalhead { display:flex; align-items:center; justify-content:space-between; gap:10px;
-  padding:10px 12px; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.td-modaltitle { font-size:13px; font-weight:500; }
+  padding:12px 14px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.td-modaltitle { flex:1 1 auto; min-width:0; font-size:13px; font-weight:600; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
 .td-modallist { display:flex; flex-direction:column; gap:2px; padding:8px 12px; overflow:auto; }
-.td-pick { display:flex; align-items:center; gap:8px; padding:4px 2px; font-size:13px; cursor:pointer; }
-.td-pickgroup { display:flex; align-items:center; gap:6px; margin:8px 0 2px; font-size:12px;
-  color:var(--dsw-alias-label-primary); opacity:.72; }
-.td-pickgroupnum { font-variant-numeric:tabular-nums; }
-.td-modalfoot { display:flex; align-items:center; gap:8px; padding:10px 12px;
+.td-pick { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:6px; font-size:12px; cursor:pointer; }
+.td-pick:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.td-pickgroup { display:flex; align-items:center; gap:6px; margin:8px 0 2px; font-size:11px; font-weight:600;
+  color:var(--dsw-alias-label-tertiary); }
+.td-pickgroupnum { font-weight:400; font-variant-numeric:tabular-nums; }
+.td-modalfoot { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:10px 14px;
   border-top:1px solid var(--dsw-alias-border-l1); }
-.td-importbox { display:flex; flex-direction:column; gap:8px; padding:10px 0; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.td-importreport { display:flex; flex-direction:column; gap:4px; }
-.td-tabs { display:flex; gap:0; flex:0 0 auto; border:1px solid var(--dsw-alias-border-l1); border-radius:6px; overflow:hidden; }
-.td-tab { padding:2px 10px; border:0; background:none; color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:11px; cursor:pointer; }
-.td-tab + .td-tab { border-left:1px solid var(--dsw-alias-border-l1); }
-.td-tab[aria-selected="true"] { background:var(--dsw-alias-bg-layer-2); font-weight:500; }
-.td-list { display:flex; flex-direction:column; }
-.td-group { display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%;
-  margin:14px 0 0; padding:8px 6px; border-bottom:1px solid var(--dsw-alias-border-l1);
-  background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary);
-  font:inherit; font-size:14px; font-weight:700; letter-spacing:0; }
-.td-group:first-child { margin-top:2px; }
-.td-groupbtn { flex:1 1 auto; min-width:0; display:flex; justify-content:space-between; align-items:center;
-  gap:8px; padding:6px 0; border:0; background:none; color:inherit; font:inherit;
-  text-align:left; cursor:pointer; }
-.td-groupbtn:hover { color:var(--dsw-alias-brand-primary); }
-.td-groupnum { font-size:10px; font-weight:400; letter-spacing:0; padding:0 6px; border-radius:999px;
-  background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
-.td-groupadd { padding:0 2px; border:0; background:none; color:var(--dsw-alias-label-secondary);
-  font:inherit; font-size:14px; line-height:1; cursor:pointer; }
-.td-groupadd:hover { color:var(--dsw-alias-brand-primary); }
-.td-addrow { display:block; width:100%; box-sizing:border-box; margin-top:10px; padding:7px 8px;
-  border:1px dashed var(--dsw-alias-border-l2); border-radius:6px; background:none;
-  color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; text-align:left; cursor:pointer; }
-.td-addrow:hover { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-label-primary); }
-.td-entry { display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%;
-  padding:8px 6px 8px 14px; border:0; border-bottom:1px solid var(--dsw-alias-border-l1); border-radius:4px;
-  background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
-.td-entry:hover { background:var(--dsw-alias-bg-layer-1); }
-.td-entry[aria-current="true"] { font-weight:600; background:var(--dsw-alias-bg-layer-1); }
-.td-entry .td-entryname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.td-entrymeta { display:flex; align-items:center; gap:8px; }
-.td-kindtag { font-size:11px; line-height:1.5; padding:0 4px; border:1px solid var(--dsw-alias-border-l1);
-  border-radius:3px; color:var(--dsw-alias-label-primary); }
-.td-caret { font-size:14px; line-height:1; color:var(--dsw-alias-label-primary); transition:transform .15s ease; }
-.td-entry:hover .td-caret { color:var(--dsw-alias-label-primary); }
-.td-entry[aria-current="true"] .td-caret { transform:rotate(90deg); color:var(--dsw-alias-label-primary); }
-.td-status { font-size:12px; color:var(--dsw-alias-label-primary); white-space:nowrap; font-weight:400; }
-.td-status-ok { color:var(--dsw-alias-state-success-primary); }
-.td-status-dead { color:var(--dsw-alias-state-error-primary); }
-.td-status-muted { color:var(--dsw-alias-label-secondary, #888); }
-.td-note { font-size:11px; color:var(--dsw-alias-label-secondary, #888); white-space:nowrap; }
-.td-card { display:flex; flex-direction:column; gap:8px; margin:8px 0 14px; padding:12px 14px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-base); }
-.td-cardhead { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
-.td-cardid { display:flex; align-items:center; gap:8px; min-width:0; }
-.td-cardtitle { font-size:13px; font-weight:600; }
-.td-cardacts { display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
-.td-select { max-width:180px; padding:3px 6px; border:1px solid var(--dsw-alias-border-l1); border-radius:6px;
-  background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:13px; }
-.td-select:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
-.td-frow { display:grid; grid-template-columns:56px minmax(0,1fr); gap:10px; align-items:start; }
-.td-flabel { padding-top:7px; font-size:12px; color:var(--dsw-alias-label-primary); white-space:nowrap; }
-.td-area { width:100%; box-sizing:border-box; min-height:44px; resize:vertical; padding:6px 8px;
-  border:1px solid var(--dsw-alias-border-l1); border-radius:6px; background:var(--dsw-alias-bg-base);
-  color:var(--dsw-alias-label-primary); font-family:inherit; font-size:13px; line-height:1.6; }
-.td-area:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
-.td-line { width:100%; box-sizing:border-box; padding:5px 8px; border:1px solid var(--dsw-alias-border-l1);
-  border-radius:6px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary);
-  font-family:inherit; font-size:13px; }
-.td-line:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
-.td-other { display:flex; flex-direction:column; border-top:1px dashed var(--dsw-alias-border-l1); padding-top:6px; }
-.td-other .td-entry { border-bottom:0; padding:5px 6px; }
-.td-hint { margin:0; font-size:12px; color:var(--dsw-alias-label-primary); }
-.td-error { margin:0; font-size:12px; color:var(--dsw-alias-state-error-primary); word-break:break-all; }
-.td-foot { display:flex; justify-content:space-between; align-items:center; gap:12px;
-  padding-top:10px; border-top:1px solid var(--dsw-alias-border-l1);
-  font-size:11px; color:var(--dsw-alias-label-primary); }
-.td-footleft { display:flex; align-items:center; gap:10px; min-width:0; flex:1 1 auto; }
+.td-modalfoot .td-btn.primary { margin-left:auto; }
+
+/* 原文视图、提示与底部状态 */
+.td-rawwrap { padding:10px; }
+.td-raw { min-height:360px; font-family:var(--ds-font-family-code, ui-monospace, Consolas, monospace);
+  font-size:12px; line-height:1.65; }
+.td-hint { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary); }
+.td-listhint { padding:10px 6px 6px; }
+.td-error { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-state-error-primary); word-break:break-all; }
+.td-foot { display:flex; justify-content:space-between; align-items:center; gap:10px; padding-top:2px;
+  font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.td-footleft { display:flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
 .td-path { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.td-savestate { flex:0 0 auto; font-size:11px; color:var(--dsw-alias-label-tertiary); white-space:nowrap; }
+.td-savestate.warn { color:var(--dsw-alias-state-warn-label); }
+.td-savestate.ok { color:var(--dsw-alias-state-success-primary); }
 `
 
 const EMPTY_DOC = { loading: false, content: '', draft: '', error: null, saving: false, savedAt: null }
@@ -400,14 +453,30 @@ function formatTime(ms) {
     + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
 }
 
-/** 一条词条的编辑卡（新增与修改共用）；字段带标签，挪层是一个下拉。 */
+/** 字段摘要：列表行右侧一行淡色提示，优先定义、其次默认指代。 */
+function previewText(fields) {
+  const f = fields || {}
+  const def = String(f['定义'] || '').trim()
+  const ref = String(f['默认指代'] || '').trim()
+  return (def || ref).replace(/\s+/g, ' ')
+}
+
+/** 按内容行数估算 textarea 行高（窄栏约 24 字一行），空值时也给长提示留两行。 */
+function autoRows(text, placeholder) {
+  const s = String(text || '')
+  if (!s.trim()) return String(placeholder || '').length > 22 ? 2 : 1
+  const lines = s.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 24)), 0)
+  return Math.min(8, Math.max(1, lines))
+}
+
+/** 一条词条的编辑卡（新增与修改共用）；字段带标签，类型与挪层是下拉，动作收在卡底。 */
 function TermForm(props) {
   const { term, fields, saving, onSave, onCancel, onDelete, layerOptions, layerId, isNew, schema } = props
   const [name, setName] = useState(term || '')
   const [f, setF] = useState(fields || {})
   const [targetId, setTargetId] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [kind, setKind] = useState(isNew ? 'term' : entryKind(fields || {}))
+  const [kind, setKind] = useState(isNew ? 'term' : resolveKind(fields || {}, schema))
   const optionList = Array.isArray(layerOptions) ? layerOptions : []
   const set = (k, v) => setF((cur) => Object.assign({}, cur, { [k]: v }))
   /** 类型不存进文件，由字段推断；「词条结构」决定每种类型显示哪些模块、哪些类型还能新建。 */
@@ -421,7 +490,7 @@ function TermForm(props) {
   const requestedKind = isNew ? kind : resolveKind(f, schema)
   const kindId = enabledTypes.some((t) => t.id === requestedKind)
     ? requestedKind
-    : (enabledTypes[0] ? enabledTypes[0].id : requestedKind)
+    : (enabledTypes[0] && isNew ? enabledTypes[0].id : requestedKind)
   const kindInfo = typeList.find((t) => t.id === kindId) || { id: kindId, label: kindId }
   const allowed = (schemaTypes[kindId] && Array.isArray(schemaTypes[kindId].modules))
     ? schemaTypes[kindId].modules
@@ -437,6 +506,14 @@ function TermForm(props) {
     : (requiredField === '定义' ? hasDef : hasRef)
   const ready = String(name).trim() !== '' && (isNew ? requiredOk : (hasDef || hasRef))
   const movedTo = optionList.find((o) => o.id === targetId)
+  /** 换类型：新建切表单模块集；编辑只改「类型」字段与表单显示，不删内容。 */
+  const changeKind = (id) => {
+    setKind(id)
+    if (!isNew) {
+      const hit = typeList.find((t) => t.id === id)
+      set('类型', hit ? hit.label : id)
+    }
+  }
   /** 新增时按类型收字段：类型里没有的模块不写进文件；留档型状态＝已废。 */
   const submit = () => {
     const payload = Object.assign({}, f)
@@ -456,10 +533,9 @@ function TermForm(props) {
       <div className="td-cardhead">
         <span className="td-cardid">
           <span className="td-cardtitle">{isNew ? '新词条' : (term || name)}</span>
-          {isNew ? null : <span className="td-kindtag" title="类型认词条里的「类型」字段，没有就按字段推断">{kindInfo.label}</span>}
         </span>
         <div className="td-cardacts">
-          <label className="td-note" title={'不勾＝写「- 灌注：否」：仍可查，但不自动注入；状态另算'}>
+          <label className="td-checklabel" title={'不勾＝写「- 灌注：否」：仍可查，但不自动注入；状态另算'}>
             <input
               type="checkbox"
               checked={!isInjectedOff(f)}
@@ -469,6 +545,7 @@ function TermForm(props) {
           </label>
           <select
             className="td-select"
+            style={{ width: 108 }}
             aria-label="状态"
             title="已废＝本阶段不用，随时可以改好复出；是否灌注用左边的开关"
             value={status}
@@ -477,8 +554,27 @@ function TermForm(props) {
           >
             {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
+        </div>
+      </div>
+
+      <div className="td-cardmeta">
+        <label className="td-metaitem">
+          <span>{'类型'}</span>
           <select
-            className="td-select"
+            className="td-select td-select-sm"
+            aria-label="类型"
+            value={kindId}
+            onChange={(e) => changeKind(e.target.value)}
+          >
+            {(typeList.some((t) => t.id === kindId) ? typeList : typeList.concat([kindInfo])).map((t) => (
+              <option key={t.id} value={t.id}>{t.label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="td-metaitem">
+          <span>{'位置'}</span>
+          <select
+            className="td-select td-select-move"
             aria-label="挪层"
             title="把这一条挪到另一层（保存时才动）"
             value={targetId}
@@ -486,30 +582,10 @@ function TermForm(props) {
           >
             <option value="">留在本层</option>
             {optionList.filter((o) => o.id !== layerId).map((o) => (
-              <option key={o.id} value={o.id}>{'移到 ' + o.label}</option>
+              <option key={o.id} value={o.id}>{o.label}</option>
             ))}
           </select>
-          {onDelete
-            ? (
-              <button
-                type="button"
-                className="td-link"
-                onClick={() => { if (confirmDelete) onDelete(); else setConfirmDelete(true) }}
-              >
-                {confirmDelete ? '确认删除？' : '删除'}
-              </button>
-            )
-            : null}
-          <button type="button" className="td-link" onClick={onCancel}>{'取消'}</button>
-          <button
-            type="button"
-            className="td-link primary"
-            disabled={!ready || saving}
-            onClick={submit}
-          >
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </div>
+        </label>
       </div>
 
       {isNew
@@ -530,7 +606,9 @@ function TermForm(props) {
 
       {allowed.map((field) => {
         const mdef = moduleDefs[field] || { hint: '', multiline: true }
-        const placeholder = mdef.hint ? mdef.hint + '（可空）' : '（可空）'
+        const placeholder = mdef.hint
+          ? mdef.hint + (field === requiredField ? '' : '（可空）')
+          : (field === requiredField ? '' : '（可空）')
         return (
           <label className="td-frow" key={field}>
             <span className="td-flabel">{field === '别称' ? '别名' : field}</span>
@@ -538,7 +616,7 @@ function TermForm(props) {
               ? (
                 <textarea
                   className="td-area"
-                  rows={field === '定义' ? 3 : 2}
+                  rows={autoRows(f[field], placeholder)}
                   value={f[field] || ''}
                   spellCheck={false}
                   placeholder={placeholder}
@@ -558,7 +636,33 @@ function TermForm(props) {
         )
       })}
 
-      {movedTo ? <p className="td-hint">{'保存＝把这条挪到「' + movedTo.label + '」'}</p> : null}
+      <div className="td-cardfoot">
+        <div className="td-footgrp">
+          {onDelete
+            ? (confirmDelete
+              ? (
+                <Fragment>
+                  <span className="td-hint">{'确认删除？'}</span>
+                  <button type="button" className="td-btn danger sm" onClick={onDelete}>{'删除'}</button>
+                  <button type="button" className="td-link" onClick={() => setConfirmDelete(false)}>{'保留'}</button>
+                </Fragment>
+              )
+              : <button type="button" className="td-link danger" onClick={() => setConfirmDelete(true)}>{'删除'}</button>)
+            : null}
+          {movedTo ? <span className="td-hint">{'保存后移到「' + movedTo.label + '」'}</span> : null}
+        </div>
+        <div className="td-footgrp">
+          <button type="button" className="td-btn" onClick={onCancel}>{'取消'}</button>
+          <button
+            type="button"
+            className="td-btn primary"
+            disabled={!ready || saving}
+            onClick={submit}
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -613,6 +717,8 @@ export function TermDictSection() {
   const [skillNameDraft, setSkillNameDraft] = useState({})
   /** 导入文件选择器：点「导入」直接弹框，不再要求二次点击。 */
   const importFileRef = useRef(null)
+  /** 工作空间下拉容器：点外部时收起。 */
+  const wsComboRef = useRef(null)
   /** 技能：字典目录下的通用与任务技能（列表来自后端 /api/skills）。 */
   const [skills, setSkills] = useState([])
   const [skillsError, setSkillsError] = useState(null)
@@ -1445,8 +1551,19 @@ export function TermDictSection() {
   useEffect(() => {
     void loadList()
     void loadSkills()
+    void loadWorkspaces()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  /** 工作空间下拉：点下拉外部收起。 */
+  useEffect(() => {
+    if (!wsOpen) return undefined
+    const onDown = (e) => {
+      if (wsComboRef.current && !wsComboRef.current.contains(e.target)) setWsOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [wsOpen])
 
   /** 词条结构（各类型的模块清单）跟设置一起读：它决定新建/编辑表单显示哪些字段。 */
   useEffect(() => {
@@ -1519,12 +1636,6 @@ export function TermDictSection() {
       const pending = sc.pending || []
       const pendingTypes = sc.pendingTypes || []
       const typeKeys = Object.keys(types)
-      const items = []
-      for (const p of pending) items.push('模块 ' + p.field + '（' + formatTime(p.executeAt) + '）')
-      for (const p of pendingTypes) {
-        const tdef = types[p.type]
-        items.push('类型 ' + ((tdef && tdef.label) || p.type) + '（' + formatTime(p.executeAt) + '）')
-      }
       const dirtyModules = moduleList.filter((field) => {
         const def = (sc.moduleDefs && sc.moduleDefs[field]) || {}
         const draft = moduleDrafts[field] || { hint: '', multiline: true, inject: false }
@@ -1542,6 +1653,19 @@ export function TermDictSection() {
                 <p className="td-sub">{'模块是词条里的字段；改完点保存。删除先扫描，24 小时后才动文件。'}</p>
               </div>
               <div className="td-headacts">
+                {settingsSaved ? <span className="td-hint">{'已保存'}</span> : null}
+                {dirtyModules.length > 0
+                  ? (
+                    <button
+                      type="button"
+                      className="td-btn primary"
+                      disabled={settingsSaving}
+                      onClick={() => void saveModuleDefs()}
+                    >
+                      {settingsSaving ? '保存中…' : '保存（' + dirtyModules.length + '）'}
+                    </button>
+                  )
+                  : null}
                 <button
                   type="button"
                   className="td-link"
@@ -1554,88 +1678,91 @@ export function TermDictSection() {
 
             {settingsError ? <p className="td-error" role="alert">{settingsError}</p> : null}
 
-            <table className="td-table">
-              <thead>
-                <tr>
-                  <th>{'模块'}</th>
-                  <th>{'填写说明'}</th>
-                  <th className="td-th-center">{'多行'}</th>
-                  <th className="td-th-center">{'灌注'}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {moduleList.map((field) => {
-                  const draft = moduleDrafts[field] || { hint: '', multiline: true, inject: false }
-                  const locked = LOCKED_MODULES.indexOf(field) !== -1
-                  return (
-                    <tr key={field}>
-                      <td className="td-tdname">{field}</td>
-                      <td>
-                        <input
-                          className="td-cell"
-                          value={draft.hint}
-                          placeholder={MODULE_DESC[field] || '填表时显示的提示'}
-                          spellCheck={false}
-                          onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
-                            [field]: Object.assign({}, draft, { hint: e.target.value }),
-                          }))}
-                        />
-                      </td>
-                      <td className="td-td-center">
-                        <input
-                          type="checkbox"
-                          checked={draft.multiline}
-                          onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
-                            [field]: Object.assign({}, draft, { multiline: e.target.checked }),
-                          }))}
-                        />
-                      </td>
-                      <td className="td-td-center">
-                        <input
-                          type="checkbox"
-                          checked={draft.inject}
-                          disabled={field === '别称'}
-                          onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
-                            [field]: Object.assign({}, draft, { inject: e.target.checked }),
-                          }))}
-                        />
+            <p className="td-sect td-sect-first">{'模块'}</p>
+            <div className="td-tcard">
+              <table className="td-table">
+                <thead>
+                  <tr>
+                    <th>{'模块'}</th>
+                    <th>{'填写说明'}</th>
+                    <th className="td-th-center">{'多行'}</th>
+                    <th className="td-th-center">{'灌注'}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {moduleList.map((field) => {
+                    const draft = moduleDrafts[field] || { hint: '', multiline: true, inject: false }
+                    const locked = LOCKED_MODULES.indexOf(field) !== -1
+                    return (
+                      <tr key={field}>
+                        <td className="td-tdname">{field}</td>
+                        <td>
+                          <input
+                            className="td-cell"
+                            value={draft.hint}
+                            title={draft.hint}
+                            placeholder={MODULE_DESC[field] || '填表时显示的提示'}
+                            spellCheck={false}
+                            onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
+                              [field]: Object.assign({}, draft, { hint: e.target.value }),
+                            }))}
+                          />
+                        </td>
+                        <td className="td-td-center">
+                          <input
+                            type="checkbox"
+                            checked={draft.multiline}
+                            onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
+                              [field]: Object.assign({}, draft, { multiline: e.target.checked }),
+                            }))}
+                          />
+                        </td>
+                        <td className="td-td-center">
+                          <input
+                            type="checkbox"
+                            checked={draft.inject}
+                            disabled={field === '别称'}
+                            onChange={(e) => setModuleDrafts((cur) => Object.assign({}, cur, {
+                              [field]: Object.assign({}, draft, { inject: e.target.checked }),
+                            }))}
+                          />
+                        </td>
+                        <td className="td-tdact">
+                          {locked
+                            ? <span className="td-lock" title="参与命中匹配，不能删除">{'锁'}</span>
+                            : (
+                              <button
+                                type="button"
+                                className="td-iconbtn"
+                                title="删除：先扫描，确认后 24 小时才删字段"
+                                onClick={() => void askRemoveModule(field)}
+                              >
+                                {'×'}
+                              </button>
+                            )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {pending.filter((p) => moduleList.indexOf(p.field) === -1).map((p) => (
+                    <tr key={'pending:' + p.field} className="td-row-pending">
+                      <td className="td-tdname">{p.field}</td>
+                      <td colSpan={3}>
+                        <span className="td-hint">{formatTime(p.executeAt) + ' 删字段'}</span>
                       </td>
                       <td className="td-tdact">
-                        {locked
-                          ? <span className="td-lock" title="参与命中匹配，不能删除">{'锁'}</span>
-                          : (
-                            <button
-                              type="button"
-                              className="td-iconbtn"
-                              title="删除：先扫描，确认后 24 小时才删字段"
-                              onClick={() => void askRemoveModule(field)}
-                            >
-                              {'×'}
-                            </button>
-                          )}
+                        <button type="button" className="td-link" onClick={() => void undoPendingModule(p.field)}>{'撤销'}</button>
                       </td>
                     </tr>
-                  )
-                })}
-                {pending.filter((p) => moduleList.indexOf(p.field) === -1).map((p) => (
-                  <tr key={'pending:' + p.field} className="td-row-pending">
-                    <td className="td-tdname">{p.field}</td>
-                    <td colSpan={3}>
-                      <span className="td-hint">{formatTime(p.executeAt) + ' 删字段'}</span>
-                    </td>
-                    <td className="td-tdact">
-                      <button type="button" className="td-link" onClick={() => void undoPendingModule(p.field)}>{'撤销'}</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             <div className="td-inline">
               <input
                 className="td-input"
-                style={{ width: 120 }}
                 value={newModuleName}
                 placeholder="新模块名"
                 spellCheck={false}
@@ -1650,25 +1777,12 @@ export function TermDictSection() {
               >
                 {'＋ 新模块'}
               </button>
-              {dirtyModules.length > 0
-                ? (
-                  <button
-                    type="button"
-                    className="td-btn primary"
-                    disabled={settingsSaving}
-                    onClick={() => void saveModuleDefs()}
-                  >
-                    {settingsSaving ? '保存中…' : '保存（' + dirtyModules.length + '）'}
-                  </button>
-                )
-                : null}
-              {settingsSaved ? <span className="td-hint">{'已保存'}</span> : null}
+              <span className="td-hint">{'删除：先扫描，确认后立即停灌注，24 小时后删字段（可撤销）。'}</span>
             </div>
-            <p className="td-hint">{'删除：先扫描，确认后立即停灌注，24 小时后删字段（可撤销）。'}</p>
 
             {scanConfirm
               ? (
-                <span className="td-confirm">
+                <div className="td-confirm">
                   <span className="td-confirm-title">{'删除模块「' + scanConfirm.field + '」？'}</span>
                   <span>
                     {'全字典共 ' + scanConfirm.scan.total + ' 条词条，其中 ' + scanConfirm.scan.withField
@@ -1681,76 +1795,80 @@ export function TermDictSection() {
                       {'确认删除'}
                     </button>
                   </span>
-                </span>
+                </div>
               )
               : null}
 
             <p className="td-sect">{'类型用哪些模块'}</p>
-            <table className="td-table">
-              <thead>
-                <tr>
-                  <th>{'类型'}</th>
-                  {moduleList.map((field) => <th key={field} className="td-th-center">{field}</th>)}
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {typeKeys.map((typeId) => {
-                  const typeDef = types[typeId] || { label: typeId, enabled: true, modules: [] }
-                  const pendingType = pendingTypes.find((p) => p.type === typeId)
-                  return (
-                    <tr key={typeId}>
-                      <td className="td-tdname" title={typeDef.label}>
-                        <div>{typeDef.label}</div>
-                        <div className="td-tddesc">
-                          {pendingType ? (formatTime(pendingType.executeAt) + ' 移除配置') : (TYPE_DESC[typeId] || '自定义类型')}
-                        </div>
-                      </td>
-                      {moduleList.map((field) => (
-                        <td key={field} className="td-td-center">
-                          {field === '别称'
-                            ? <span className="td-checkmark" title="参与命中匹配，不能取消">{'✓'}</span>
+            <div className="td-tcard">
+              <table className="td-table">
+                <thead>
+                  <tr>
+                    <th>{'类型'}</th>
+                    {moduleList.map((field) => <th key={field} className="td-th-center">{field}</th>)}
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {typeKeys.map((typeId) => {
+                    const typeDef = types[typeId] || { label: typeId, enabled: true, modules: [] }
+                    const pendingType = pendingTypes.find((p) => p.type === typeId)
+                    return (
+                      <tr key={typeId}>
+                        <td className="td-tdname" title={typeDef.label}>
+                          <div>
+                            {typeDef.label}
+                            {typeDef.enabled === false && !pendingType ? <span className="td-offtag">{'已停用'}</span> : null}
+                          </div>
+                          <div className="td-tddesc">
+                            {pendingType ? (formatTime(pendingType.executeAt) + ' 移除配置') : (TYPE_DESC[typeId] || '自定义类型')}
+                          </div>
+                        </td>
+                        {moduleList.map((field) => (
+                          <td key={field} className="td-td-center">
+                            {field === '别称'
+                              ? <span className="td-checkmark" title="参与命中匹配，不能取消">{'✓'}</span>
+                              : (
+                                <input
+                                  type="checkbox"
+                                  checked={typeDef.modules.indexOf(field) !== -1}
+                                  onChange={() => void toggleTypeModule(typeId, field, typeDef.modules.indexOf(field) === -1)}
+                                />
+                              )}
+                          </td>
+                        ))}
+                        <td className="td-tdact">
+                          {pendingType
+                            ? <button type="button" className="td-link" onClick={() => void undoPendingType(typeId)}>{'撤销'}</button>
                             : (
-                              <input
-                                type="checkbox"
-                                checked={typeDef.modules.indexOf(field) !== -1}
-                                onChange={() => void toggleTypeModule(typeId, field, typeDef.modules.indexOf(field) === -1)}
-                              />
+                              <span className="td-inline">
+                                <button type="button" className="td-link" onClick={() => void toggleType(typeId, !typeDef.enabled)}>
+                                  {typeDef.enabled ? '停用' : '启用'}
+                                </button>
+                                {BUILTIN_TYPE_IDS.indexOf(typeId) === -1
+                                  ? (
+                                    <button
+                                      type="button"
+                                      className="td-link danger"
+                                      title="先扫描该类型词条；确认后立即停灌注，24 小时后移除配置"
+                                      onClick={() => void askRemoveType(typeId)}
+                                    >
+                                      {'删除'}
+                                    </button>
+                                  )
+                                  : null}
+                              </span>
                             )}
                         </td>
-                      ))}
-                      <td className="td-tdact">
-                        {pendingType
-                          ? <button type="button" className="td-link" onClick={() => void undoPendingType(typeId)}>{'撤销'}</button>
-                          : (
-                            <span className="td-inline">
-                              <button type="button" className="td-link" onClick={() => void toggleType(typeId, !typeDef.enabled)}>
-                                {typeDef.enabled ? '停用' : '启用'}
-                              </button>
-                              {BUILTIN_TYPE_IDS.indexOf(typeId) === -1
-                                ? (
-                                  <button
-                                    type="button"
-                                    className="td-link danger"
-                                    title="先扫描该类型词条；确认后立即停灌注，24 小时后移除配置"
-                                    onClick={() => void askRemoveType(typeId)}
-                                  >
-                                    {'删除'}
-                                  </button>
-                                )
-                                : null}
-                            </span>
-                          )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
             <div className="td-inline">
               <input
                 className="td-input"
-                style={{ width: 130 }}
                 value={newTypeName}
                 placeholder="新类型名"
                 spellCheck={false}
@@ -1760,12 +1878,12 @@ export function TermDictSection() {
               <button type="button" className="td-link" disabled={settingsSaving || !newTypeName.trim()} onClick={() => void addType()}>
                 {'＋ 添加类型'}
               </button>
+              <span className="td-hint">{'删除类型：先扫描该类型词条 → 立即停灌注 → 24 小时后移除配置（不删词条，可撤销）。'}</span>
             </div>
-            <p className="td-hint">{'删除类型：先扫描该类型词条 → 立即停止灌注 → 24 小时后移除类型配置（不删词条，可撤销）。'}</p>
 
             {typeConfirm
               ? (
-                <span className="td-confirm">
+                <div className="td-confirm">
                   <span className="td-confirm-title">{'删除类型「' + ((types[typeConfirm.type] && types[typeConfirm.type].label) || typeConfirm.type) + '」？'}</span>
                   <span>
                     {'该类型下有 ' + typeConfirm.scan.total + ' 条词条。确认后立即停用并停止灌注该类型词条；24 小时后移除类型配置（不删词条，之后退回按字段推断归类）。'}
@@ -1776,7 +1894,7 @@ export function TermDictSection() {
                       {'确认删除'}
                     </button>
                   </span>
-                </span>
+                </div>
               )
               : null}
           </div>
@@ -1784,7 +1902,6 @@ export function TermDictSection() {
       )
     }
 
-    const moduleList = (d.schema && d.schema.modules) || []
     return (
       <div className="td-root">
         <style>{CSS}</style>
@@ -2000,212 +2117,6 @@ export function TermDictSection() {
               </span>
             </div>
 
-            {false ? (
-            <Fragment>
-            <p className="td-sect">{'词条结构'}</p>
-            {(() => {
-              const items = []
-              for (const p of ((d.schema && d.schema.pending) || [])) {
-                items.push('模块 ' + p.field + '（' + formatTime(p.executeAt) + '）')
-              }
-              for (const p of ((d.schema && d.schema.pendingTypes) || [])) {
-                const def = d.schema.types && d.schema.types[p.type]
-                items.push('类型 ' + ((def && def.label) || p.type) + '（' + formatTime(p.executeAt) + '）')
-              }
-              return items.length > 0
-                ? <p className="td-pending">{'待删除：' + items.join('、')}</p>
-                : null
-            })()}
-            <div className="td-srow td-srow-top">
-              <span className="td-slabel">{'模块'}</span>
-              <span className="td-sfield td-sfield-col">
-                <span className="td-chips">
-                  {moduleList.map((field) => (
-                    <span className="td-chip" key={field}>
-                      {field}
-                      {LOCKED_MODULES.indexOf(field) !== -1
-                        ? <span className="td-lock" title="参与类型推断或命中匹配，不能删除">{'锁'}</span>
-                        : (
-                          <button
-                            type="button"
-                            className="td-chipx"
-                            title="删除这个模块（先扫描影响）"
-                            onClick={() => void askRemoveModule(field)}
-                          >
-                            {'×'}
-                          </button>
-                        )}
-                    </span>
-                  ))}
-                  <span className="td-inline">
-                    <input
-                      className="td-input"
-                      style={{ width: 120 }}
-                      value={newModuleName}
-                      placeholder="新模块名"
-                      spellCheck={false}
-                      onChange={(e) => setNewModuleName(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addModule(newModuleName) } }}
-                    />
-                    <button
-                      type="button"
-                      className="td-link"
-                      disabled={settingsSaving || !newModuleName.trim()}
-                      onClick={() => void addModule(newModuleName)}
-                    >
-                      {'＋ 模块'}
-                    </button>
-                  </span>
-                </span>
-                {((d.schema && d.schema.pending) || []).map((p) => (
-                  <span className="td-pending" key={p.field}>
-                    {'「' + p.field + '」已停止灌注，将于 ' + formatTime(p.executeAt) + ' 从所有词条删除'}
-                    <button type="button" className="td-link" onClick={() => void undoPendingModule(p.field)}>{'撤销'}</button>
-                  </span>
-                ))}
-                {settingsError
-                  ? <span className="td-error" role="alert">{settingsError}</span>
-                  : null}
-                {scanConfirm
-                  ? (
-                    <span
-                      className="td-confirm"
-                      ref={(el) => { if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }) }}
-                    >
-                      <span>
-                        {'全字典共 ' + scanConfirm.scan.total + ' 条词条，其中 ' + scanConfirm.scan.withField
-                          + ' 条写了「' + scanConfirm.field + '」。确认后立即停止灌注这个模块，24 小时后（'
-                          + formatTime(Date.now() + 24 * 3600 * 1000) + ' 左右）从所有字典文件删除（写前留 .bak）。'}
-                      </span>
-                      <span className="td-inline">
-                        <button type="button" className="td-link" onClick={() => setScanConfirm(null)}>{'取消'}</button>
-                        <button
-                          type="button"
-                          className="td-link primary"
-                          disabled={settingsSaving}
-                          onClick={() => void confirmRemoveModule()}
-                        >
-                          {'确认删除'}
-                        </button>
-                      </span>
-                    </span>
-                  )
-                  : null}
-              </span>
-            </div>
-
-            <p className="td-sect">{'类型'}</p>
-            {Object.keys((d.schema && d.schema.types) || SETTINGS_DEFAULTS.schema.types).map((typeId) => {
-              const typeDef = (d.schema && d.schema.types && d.schema.types[typeId])
-                || { label: typeId, enabled: true, modules: [] }
-              const pendingType = ((d.schema && d.schema.pendingTypes) || []).find((p) => p.type === typeId)
-              return (
-                <div className="td-srow" key={typeId}>
-                  <span className="td-slabel" title={typeDef.label}>{typeDef.label}</span>
-                  <span className="td-sfield td-sfield-col">
-                    <span
-                      className="td-typegrid"
-                      style={{ gridTemplateColumns: 'repeat(' + moduleList.length + ', minmax(0, 1fr)) auto' }}
-                    >
-                      {moduleList.map((field) => (
-                        field === '别称'
-                          ? (
-                            <span className="td-check td-check-lock" key={field} title="别称参与命中匹配，不能取消">
-                              {'✓' + field}
-                            </span>
-                          )
-                          : (
-                            <label className="td-check" key={field} title={field}>
-                              <input
-                                type="checkbox"
-                                checked={typeDef.modules.indexOf(field) !== -1}
-                                onChange={() => void toggleTypeModule(typeId, field, typeDef.modules.indexOf(field) === -1)}
-                              />
-                              <span className="td-checkname">{field}</span>
-                            </label>
-                          )
-                      ))}
-                      <span className="td-inline">
-                        {pendingType
-                          ? (
-                            <button type="button" className="td-link" onClick={() => void undoPendingType(typeId)}>{'撤销'}</button>
-                          )
-                          : (
-                            <Fragment>
-                              <button type="button" className="td-link" onClick={() => void toggleType(typeId, !typeDef.enabled)}>
-                                {typeDef.enabled ? '停用' : '启用'}
-                              </button>
-                              {BUILTIN_TYPE_IDS.indexOf(typeId) === -1
-                                ? (
-                                  <button type="button" className="td-link" onClick={() => void askRemoveType(typeId)}>
-                                    {'删除'}
-                                  </button>
-                                )
-                                : null}
-                              {typeDef.enabled ? null : <span className="td-hint">{'已停用'}</span>}
-                            </Fragment>
-                          )}
-                      </span>
-                    </span>
-                    {pendingType
-                      ? (
-                        <span className="td-pending">
-                          {'类型「' + typeDef.label + '」将于 ' + formatTime(pendingType.executeAt) + ' 移除配置；期间不灌注该类型词条（不删词条）'}
-                        </span>
-                      )
-                      : null}
-                    {typeConfirm && typeConfirm.type === typeId
-                      ? (
-                        <span
-                          className="td-confirm"
-                          ref={(el) => { if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }) }}
-                        >
-                          <span>
-                            {'该类型下有 ' + typeConfirm.scan.total + ' 条词条。确认后立即停用、不再灌注该类型词条；24 小时后移除类型配置（不删词条，之后退回按字段推断归类）。'}
-                          </span>
-                          <span className="td-inline">
-                            <button type="button" className="td-link" onClick={() => setTypeConfirm(null)}>{'取消'}</button>
-                            <button
-                              type="button"
-                              className="td-link primary"
-                              disabled={settingsSaving}
-                              onClick={() => void confirmRemoveType()}
-                            >
-                              {'确认删除'}
-                            </button>
-                          </span>
-                        </span>
-                      )
-                      : null}
-                  </span>
-                </div>
-              )
-            })}
-            <div className="td-srow">
-              <span className="td-slabel" />
-              <span className="td-sfield">
-                <input
-                  className="td-input td-numinput"
-                  style={{ width: 140 }}
-                  value={newTypeName}
-                  placeholder="新类型名"
-                  spellCheck={false}
-                  onChange={(e) => setNewTypeName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addType() } }}
-                />
-                <button
-                  type="button"
-                  className="td-link primary"
-                  disabled={settingsSaving || !newTypeName.trim()}
-                  onClick={() => void addType()}
-                >
-                  {'＋ 添加类型'}
-                </button>
-              </span>
-            </div>
-            </Fragment>
-            ) : null}
-
             <div className="td-srow">
               <span className="td-slabel" />
               <span className="td-sfield">
@@ -2235,7 +2146,7 @@ export function TermDictSection() {
     )
   }
 
-  /** 名册一行（通用层 / 任务层，按组平铺）；任务层行末可删。 */
+  /** 名册一行（通用层 / 任务层，按组平铺）；任务层行末出 ×，选中态带浅底与细框。 */
   const row = (layer) => (
     <div
       key={layer.id}
@@ -2243,8 +2154,8 @@ export function TermDictSection() {
       aria-current={layer.id === activeId ? 'true' : undefined}
       title={layer.path}
     >
-      <button type="button" className="td-rowmain" onClick={() => setActiveId(layer.id)}>
-        <span>{layerLabel(layer)}</span>
+      <button type="button" className="td-rowmain" onClick={() => { setLayerConfirm(null); setActiveId(layer.id) }}>
+        <span className="td-rname">{layerLabel(layer)}</span>
         <span className="td-num">{layer.exists ? String(layer.terms) : '—'}</span>
       </button>
       {layer.kind === 'domain' && layer.exists ? (
@@ -2264,6 +2175,14 @@ export function TermDictSection() {
       ) : null}
     </div>
   )
+
+  const isGeneralLayer = Boolean(active && active.kind === 'general')
+  const activeLayerSlug = active ? String(active.slug || active.id || '') : ''
+  const layerSkills = skills.filter((s) => {
+    if (s.group === 'general') return isGeneralLayer
+    if (!active || isGeneralLayer) return false
+    return !s.task || s.task === activeLayerSlug
+  })
 
   return (
     <div className="td-root">
@@ -2365,14 +2284,16 @@ export function TermDictSection() {
                 const bound = Array.isArray(active.workspaces) ? active.workspaces.filter(Boolean) : []
                 const titleOf = (path) => {
                   const hit = wsOptions.find((w) => w.path === path)
-                  return (hit && (hit.title || hit.path)) || path
+                  if (hit && (hit.title || hit.path)) return hit.title || hit.path
+                  const seg = String(path).replace(/[\\/]+$/, '').split(/[\\/]/)
+                  return seg[seg.length - 1] || path
                 }
                 const summary = bound.length === 0 ? '所有工作空间' : bound.map(titleOf).join('、')
                 const extras = bound.filter((p) => !wsOptions.some((w) => w.path === p))
                 return (
-                  <p className="td-sub td-wsline">
+                  <div className="td-wsline">
                     <span className="td-rlabel">{'工作空间'}</span>
-                    <span className="td-wscombo">
+                    <span className="td-wscombo" ref={wsComboRef}>
                       <button
                         type="button"
                         className="td-wsbtn"
@@ -2393,7 +2314,9 @@ export function TermDictSection() {
                                 checked={bound.length === 0}
                                 onChange={() => void commitWorkspaces([])}
                               />
-                              <span className="td-wsname">{'所有工作空间（不绑定）'}</span>
+                              <span className="td-wsoptxt">
+                                <span className="td-wsname">{'所有工作空间（不绑定）'}</span>
+                              </span>
                             </label>
                             {wsOptions.map((w) => (
                               <label className="td-wsopt" key={w.path}>
@@ -2402,15 +2325,19 @@ export function TermDictSection() {
                                   checked={bound.indexOf(w.path) !== -1}
                                   onChange={() => toggleWorkspace(w.path)}
                                 />
-                                <span className="td-wsname">{w.title || w.path}</span>
-                                <span className="td-wspath">{w.path}</span>
+                                <span className="td-wsoptxt">
+                                  <span className="td-wsname">{w.title || w.path}</span>
+                                  <span className="td-wspath">{w.path}</span>
+                                </span>
                               </label>
                             ))}
                             {extras.map((p) => (
                               <label className="td-wsopt" key={'extra:' + p}>
                                 <input type="checkbox" checked onChange={() => toggleWorkspace(p)} />
-                                <span className="td-wsname">{'已绑定片段'}</span>
-                                <span className="td-wspath">{p}</span>
+                                <span className="td-wsoptxt">
+                                  <span className="td-wsname">{'已绑定片段'}</span>
+                                  <span className="td-wspath">{p}</span>
+                                </span>
                               </label>
                             ))}
                             {wsOptions.length === 0 && !wsError
@@ -2421,12 +2348,26 @@ export function TermDictSection() {
                         : null}
                     </span>
                     {wsSaving ? <span className="td-hint">{'保存中…'}</span> : null}
-                  </p>
+                  </div>
                 )
               })()
               : null}
           </div>
           <div className="td-headacts">
+            <button
+              type="button"
+              className="td-link primary"
+              title="新建一条词条"
+              onClick={() => {
+                setView('terms')
+                setAddingStatus('待观察')
+                setAdding(true)
+                setEditing(null)
+                setCollapsedStatus((c) => Object.assign({}, c, { 待观察: false }))
+              }}
+            >
+              {'＋ 新建'}
+            </button>
             <button type="button" className="td-link" onClick={() => void openStructure()}>{'结构'}</button>
             <button type="button" className="td-link" onClick={() => void openAdvanced()}>{'设置'}</button>
           </div>
@@ -2437,66 +2378,71 @@ export function TermDictSection() {
         {layerConfirm ? (() => {
           const target = layers.find((l) => l.id === layerConfirm) || null
           return (
-            <p className="td-confirm">
-              <span>
-                {'删除任务层「' + (target ? layerLabel(target) : layerConfirm) + '」？'}
-                {'文件会改名归档（.deleted-时间戳），词条不丢，改回文件名即可找回。'}
-              </span>
+            <div className="td-confirm">
+              <span className="td-confirm-title">{'删除任务层「' + (target ? layerLabel(target) : layerConfirm) + '」？'}</span>
+              <span>{'文件会改名归档（.deleted-时间戳），词条不丢，改回文件名即可找回。'}</span>
               <span className="td-inline">
                 <button
                   type="button"
-                  className="td-btn primary"
+                  className="td-btn danger"
                   disabled={layerDeleting}
                   onClick={() => void deleteLayer(layerConfirm)}
                 >
-                  {layerDeleting ? '删除中…' : '删除'}
+                  {layerDeleting ? '删除中…' : '确认删除'}
                 </button>
                 <button type="button" className="td-btn" onClick={() => setLayerConfirm(null)}>{'取消'}</button>
               </span>
-            </p>
+            </div>
           )
         })() : null}
 
-        <div className="td-toolbar">
-          {view === 'terms'
-            ? (
+        <div className="td-board">
+          <div className="td-toolbar">
+            {view === 'terms'
+              ? (
+                <div className="td-searchwrap">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                  <input
+                    className="td-search"
+                    value={filter}
+                    placeholder="搜索本层词条…"
+                    spellCheck={false}
+                    onChange={(e) => setFilter(e.target.value)}
+                  />
+                </div>
+              )
+              : <span className="td-hint">{'原文视图：改完自动落盘（停手 1 秒或离开输入框）'}</span>}
+            <div className="td-tools">
+              <button type="button" className="td-link" onClick={() => { setExportPick({}); setExportSkillPick({}); setExportOpen(true) }}>{'导出'}</button>
+              <button
+                type="button"
+                className="td-link"
+                onClick={() => {
+                  setView('terms')
+                  setImportOpen(true)
+                  setImportMsg('')
+                  setImportReport(null)
+                  if (importFileRef.current) importFileRef.current.click()
+                }}
+              >
+                {'导入'}
+              </button>
               <input
-                className="td-search"
-                value={filter}
-                placeholder="搜索本层词条…"
-                spellCheck={false}
-                onChange={(e) => setFilter(e.target.value)}
+                ref={importFileRef}
+                type="file"
+                accept=".md,text/markdown,text/plain"
+                style={{ display: 'none' }}
+                onChange={(e) => void pickImportFile(e)}
               />
-            )
-            : <span className="td-hint">{'原文视图：改完离开输入框即落盘。'}</span>}
-          <div className="td-tools">
-            <button type="button" className="td-btn" onClick={() => { setExportPick({}); setExportSkillPick({}); setExportOpen(true) }}>{'导出'}</button>
-            <button
-              type="button"
-              className="td-btn"
-              onClick={() => {
-                setView('terms')
-                setImportOpen(true)
-                setImportMsg('')
-                setImportReport(null)
-                if (importFileRef.current) importFileRef.current.click()
-              }}
-            >
-              {'导入'}
-            </button>
-            <input
-              ref={importFileRef}
-              type="file"
-              accept=".md,text/markdown,text/plain"
-              style={{ display: 'none' }}
-              onChange={(e) => void pickImportFile(e)}
-            />
+            </div>
+            <div className="td-tabs">
+              <button type="button" className="td-tab" aria-selected={view === 'terms'} onClick={() => setView('terms')}>{'词条'}</button>
+              <button type="button" className="td-tab" aria-selected={view === 'raw'} onClick={() => setView('raw')}>{'原文'}</button>
+            </div>
           </div>
-          <div className="td-tabs">
-            <button type="button" className="td-tab" aria-selected={view === 'terms'} onClick={() => setView('terms')}>{'词条'}</button>
-            <button type="button" className="td-tab" aria-selected={view === 'raw'} onClick={() => setView('raw')}>{'原文'}</button>
-          </div>
-        </div>
 
         {importOpen && view === 'terms'
           ? (
@@ -2546,7 +2492,7 @@ export function TermDictSection() {
 
         {exportOpen
           ? (
-            <div className="td-modal" role="dialog" aria-modal="true">
+            <div className="td-modal" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) setExportOpen(false) }}>
               <div className="td-modalcard">
                 <div className="td-modalhead">
                   <span className="td-modaltitle">
@@ -2556,7 +2502,7 @@ export function TermDictSection() {
                     <button type="button" className="td-tab" aria-selected={exportTab === 'terms'} onClick={() => setExportTab('terms')}>{'词条'}</button>
                     <button type="button" className="td-tab" aria-selected={exportTab === 'skills'} onClick={() => setExportTab('skills')}>{'技能'}</button>
                   </div>
-                  <button type="button" className="td-btn" onClick={() => setExportOpen(false)}>{'关闭'}</button>
+                  <button type="button" className="td-link" onClick={() => setExportOpen(false)}>{'关闭'}</button>
                 </div>
                 <div className="td-modallist">
                   {exportTab === 'terms'
@@ -2658,222 +2604,28 @@ export function TermDictSection() {
           )
           : null}
 
-        {view === 'terms'
-          ? (
-            <div className="td-list">
+          {view === 'terms'
+            ? (
+              <div className="td-list">
 
-              {doc.loading
-                ? <p className="td-hint">{'读取中…'}</p>
-                : null}
-              {doc.error !== null
-                ? <p className="td-error" role="alert">{doc.error}</p>
-                : null}
+                {doc.loading
+                  ? <p className="td-hint td-listhint">{'读取中…'}</p>
+                  : null}
+                {doc.error !== null
+                  ? <p className="td-error td-listhint" role="alert">{doc.error}</p>
+                  : null}
 
-              {!doc.loading && shown.length === 0 && !adding
-                ? <p className="td-hint">{keyword ? '没有匹配的词条。' : '这一层还没有词条，点下面的「＋ 新建词条」加一条。'}</p>
-                : null}
+                {!doc.loading && shown.length === 0 && !adding
+                  ? <p className="td-hint td-listhint">{keyword ? '没有匹配的词条。' : '这一层还没有词条。'}</p>
+                  : null}
 
-              {(() => {
-                const isGeneral = Boolean(active && active.kind === 'general')
-                const layerSlug = active ? String(active.slug || active.id || '') : ''
-                const layerSkills = skills.filter((s) => {
-                  if (s.group === 'general') return isGeneral
-                  if (!active || isGeneral) return false
-                  return !s.task || s.task === layerSlug
-                })
-                if (layerSkills.length === 0 && skillsError === null) return null
-                const skillFolded = Boolean(collapsedStatus['技能'])
-                return (
-                  <Fragment>
-                    <div className="td-group">
-                      <button
-                        type="button"
-                        className="td-groupbtn"
-                        aria-expanded={!skillFolded}
-                        title={skillFolded ? '展开这一组' : '收起这一组'}
-                        onClick={() => setCollapsedStatus((c) => Object.assign({}, c, { '技能': !c['技能'] }))}
-                      >
-                        <span>{skillFolded ? '▸ ' : '▾ '}{'技能'}</span>
-                        <span className="td-groupnum">{layerSkills.length}</span>
-                      </button>
-                    </div>
-                    {skillsError !== null ? <p className="td-error" role="alert">{skillsError}</p> : null}
-                    {skillFolded ? null : layerSkills.map((s) => (
-                      <Fragment key={s.path}>
-                        <button
-                          type="button"
-                          className="td-entry"
-                          aria-current={skillOpen === s.path ? 'true' : undefined}
-                          title={'点一下看正文：' + s.category}
-                          onClick={() => void openSkill(s)}
-                        >
-                          <span className="td-entryname">{s.name}</span>
-                          <span className="td-entrymeta">
-                            <span className="td-caret" aria-hidden="true">{skillOpen === s.path ? '⌄' : '›'}</span>
-                          </span>
-                        </button>
-                        {skillOpen === s.path
-                          ? (
-                            <div className="td-skillbox">
-                              {s.description ? <p className="td-skilldesc">{s.description}</p> : null}
-                              <div className="td-field">
-                                <span className="td-fieldlabel">{'名字'}</span>
-                                <input
-                                  className="td-input"
-                                  spellCheck={false}
-                                  value={skillNameDraft[s.path] !== undefined ? skillNameDraft[s.path] : (s.name || '')}
-                                  onChange={(e) => setSkillNameDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
-                                  onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
-                                />
-                                <button type="button" className="td-btn" onClick={() => void saveSkillMeta(s)}>{'保存名字'}</button>
-                              </div>
-                              <div className="td-field">
-                                <span className="td-fieldlabel">{'别称'}</span>
-                                <input
-                                  className="td-input"
-                                  placeholder="逗号分隔，如 拆书、解书（这几个叫法也搜得到它）"
-                                  spellCheck={false}
-                                  value={skillAliasDraft[s.path] !== undefined ? skillAliasDraft[s.path] : (s.aliases || '')}
-                                  onChange={(e) => setSkillAliasDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
-                                  onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
-                                />
-                              </div>
-                              <div className="td-skillfoot">
-                                <button type="button" className="td-btn" onClick={() => void loadSkillText(s)}>
-                                  {skillExpanded === s.path ? '收起正文' : '展开正文'}
-                                </button>
-                                <button type="button" className="td-btn" onClick={() => void removeSkill(s)}>
-                                  {'删除'}
-                                </button>
-                                <span className="td-skillpath" title={s.rel}>{s.rel}</span>
-                              </div>
-                              {skillExpanded === s.path
-                                ? (skillLoading
-                                  ? <p className="td-hint">{'读取中…'}</p>
-                                  : (
-                                    <Fragment>
-                                      <textarea
-                                        className="td-input td-skilltext"
-                                        spellCheck={false}
-                                        value={skillText}
-                                        onChange={(e) => { setSkillText(e.target.value); setSkillSaved(false) }}
-                                      />
-                                      <div className="td-skillactions">
-                                        <button type="button" className="td-btn primary" disabled={skillSaving} onClick={() => void saveSkill()}>
-                                          {skillSaving ? '保存中…' : '保存正文'}
-                                        </button>
-                                        <span className="td-hint">{skillSaved ? '已保存' : ''}</span>
-                                      </div>
-                                    </Fragment>
-                                  ))
-                                : null}
-                            </div>
-                          )
-                          : null}
-                      </Fragment>
-                    ))}
-                  </Fragment>
-                )
-              })()}
-
-              {groups.map((g) => {
-                const folded = Boolean(collapsedStatus[g.key])
-                return (
-                  <Fragment key={'status:' + g.key}>
-                    <div className="td-group">
-                      <button
-                        type="button"
-                        className="td-groupbtn"
-                        aria-expanded={!folded}
-                        title={folded ? '展开这一组' : '收起这一组'}
-                        onClick={() => setCollapsedStatus((c) => Object.assign({}, c, { [g.key]: !c[g.key] }))}
-                      >
-                        <span>{folded ? '▸ ' : '▾ '}{g.key}</span>
-                        <span className="td-groupnum">{g.items.length}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="td-groupadd"
-                        title={'在这一组加一条'}
-                        onClick={() => {
-                          setView('terms')
-                          setCollapsedStatus((c) => Object.assign({}, c, { [g.key]: false }))
-                          setAddingStatus(g.key)
-                          setAdding(true)
-                          setEditing(null)
-                        }}
-                      >
-                        {'＋'}
-                      </button>
-                    </div>
-                    {adding && addingStatus === g.key ? (
-                      <TermForm
-                        isNew
-                        term=""
-                        key={'new:' + g.key}
-                        schema={schema}
-                        fields={{ 状态: g.key }}
-                        saving={doc.saving}
-                        layerOptions={layerOptions}
-                        layerId={activeId}
-                        onCancel={() => setAdding(false)}
-                        onSave={async (name, fields, targetId) => {
-                          const ok = await saveEntry(name, fields, targetId, true)
-                          if (ok) setAdding(false)
-                        }}
-                      />
-                    ) : null}
-                    {folded ? null : g.items.map((t) => (
-                      <Fragment key={t.term}>
-                        <button
-                          type="button"
-                          className="td-entry"
-                          aria-current={editing === t.term ? 'true' : undefined}
-                          title="点一下展开编辑"
-                          onClick={() => setEditing(editing === t.term ? null : t.term)}
-                        >
-                          <span className="td-entryname">{t.term}</span>
-                          <span className="td-entrymeta">
-                            {isInjectedOff(t.fields) ? <span className="td-note">{'不灌注'}</span> : null}
-                            <span className="td-caret" aria-hidden="true">{'›'}</span>
-                          </span>
-                        </button>
-                        {editing === t.term
-                          ? (
-                            <TermForm
-                              key={t.term + ':form'}
-                              term={t.term}
-                              fields={t.fields}
-                              schema={schema}
-                              saving={doc.saving}
-                              layerOptions={layerOptions}
-                              layerId={activeId}
-                              onCancel={() => setEditing(null)}
-                              onSave={async (_name, fields, targetId) => {
-                                const ok = await saveEntry(t.term, fields, targetId, false)
-                                if (ok) setEditing(null)
-                              }}
-                              onDelete={async () => {
-                                const ok = await writeText(removeTerm(doc.draft, t.term))
-                                if (ok) setEditing(null)
-                              }}
-                            />
-                          )
-                          : null}
-                      </Fragment>
-                    ))}
-                  </Fragment>
-                )
-              })}
-
-              {groups.length === 0 ? (
-                adding ? (
+                {adding ? (
                   <TermForm
                     isNew
                     term=""
-                    key="new-empty"
+                    key={'new:' + addingStatus}
                     schema={schema}
-                    fields={{ 状态: addingStatus }}
+                    fields={{ 状态: STATUSES.indexOf(addingStatus) !== -1 ? addingStatus : '待观察' }}
                     saving={doc.saving}
                     layerOptions={layerOptions}
                     layerId={activeId}
@@ -2883,7 +2635,194 @@ export function TermDictSection() {
                       if (ok) setAdding(false)
                     }}
                   />
-                ) : (
+                ) : null}
+
+                {(layerSkills.length > 0 || skillsError !== null)
+                  ? (() => {
+                    const skillFolded = Boolean(collapsedStatus['技能'])
+                    return (
+                      <Fragment>
+                        <div className="td-group">
+                          <button
+                            type="button"
+                            className="td-groupbtn"
+                            aria-expanded={!skillFolded}
+                            title={skillFolded ? '展开这一组' : '收起这一组'}
+                            onClick={() => setCollapsedStatus((c) => Object.assign({}, c, { '技能': !c['技能'] }))}
+                          >
+                            <span className="td-groupcaret" aria-hidden="true">{'›'}</span>
+                            <span>{'技能'}</span>
+                            <span className="td-groupnum">{layerSkills.length}</span>
+                          </button>
+                        </div>
+                        {skillsError !== null ? <p className="td-error td-listhint" role="alert">{skillsError}</p> : null}
+                        {skillFolded ? null : layerSkills.map((s) => (
+                          <Fragment key={s.path}>
+                            <button
+                              type="button"
+                              className="td-entry"
+                              aria-current={skillOpen === s.path ? 'true' : undefined}
+                              title={'点一下看详情：' + s.category}
+                              onClick={() => void openSkill(s)}
+                            >
+                              <span className="td-entrymain">
+                                <span className="td-entryname">{s.name}</span>
+                                {s.description ? <span className="td-entrypreview">{s.description}</span> : null}
+                              </span>
+                              <span className="td-entrymeta">
+                                <span className="td-caret" aria-hidden="true">{'›'}</span>
+                              </span>
+                            </button>
+                            {skillOpen === s.path
+                              ? (
+                                <div className="td-skillbox">
+                                  {s.description ? <p className="td-skilldesc">{s.description}</p> : null}
+                                  <div className="td-skillrow">
+                                    <span className="td-fieldlabel">{'名字'}</span>
+                                    <input
+                                      className="td-line"
+                                      spellCheck={false}
+                                      value={skillNameDraft[s.path] !== undefined ? skillNameDraft[s.path] : (s.name || '')}
+                                      onChange={(e) => setSkillNameDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
+                                      onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
+                                    />
+                                    <button type="button" className="td-btn sm" title="保存名字与别称" onClick={() => void saveSkillMeta(s)}>{'保存'}</button>
+                                  </div>
+                                  <div className="td-skillrow">
+                                    <span className="td-fieldlabel">{'别称'}</span>
+                                    <input
+                                      className="td-line"
+                                      placeholder="逗号分隔，如 拆书、解书（这几个叫法也搜得到它）"
+                                      spellCheck={false}
+                                      value={skillAliasDraft[s.path] !== undefined ? skillAliasDraft[s.path] : (s.aliases || '')}
+                                      onChange={(e) => setSkillAliasDraft((p) => Object.assign({}, p, { [s.path]: e.target.value }))}
+                                      onKeyDown={(e) => { if (e.key === 'Enter') void saveSkillMeta(s) }}
+                                    />
+                                    <button type="button" className="td-btn sm" title="保存名字与别称" onClick={() => void saveSkillMeta(s)}>{'保存'}</button>
+                                  </div>
+                                  <div className="td-skillfoot">
+                                    <button type="button" className="td-btn sm" onClick={() => void loadSkillText(s)}>
+                                      {skillExpanded === s.path ? '收起正文' : '展开正文'}
+                                    </button>
+                                    <button type="button" className="td-link danger" onClick={() => void removeSkill(s)}>
+                                      {'删除'}
+                                    </button>
+                                    <span className="td-skillpath" title={s.rel}>{s.rel}</span>
+                                  </div>
+                                  {skillExpanded === s.path
+                                    ? (skillLoading
+                                      ? <p className="td-hint">{'读取中…'}</p>
+                                      : (
+                                        <Fragment>
+                                          <textarea
+                                            className="td-area td-skilltext"
+                                            spellCheck={false}
+                                            value={skillText}
+                                            onChange={(e) => { setSkillText(e.target.value); setSkillSaved(false) }}
+                                          />
+                                          <div className="td-skillactions">
+                                            <button type="button" className="td-btn primary" disabled={skillSaving} onClick={() => void saveSkill()}>
+                                              {skillSaving ? '保存中…' : '保存正文'}
+                                            </button>
+                                            <span className="td-hint">{skillSaved ? '已保存' : ''}</span>
+                                          </div>
+                                        </Fragment>
+                                      ))
+                                    : null}
+                                </div>
+                              )
+                              : null}
+                          </Fragment>
+                        ))}
+                      </Fragment>
+                    )
+                  })()
+                  : null}
+
+                {groups.map((g) => {
+                  const folded = Boolean(collapsedStatus[g.key])
+                  return (
+                    <Fragment key={'status:' + g.key}>
+                      <div className="td-group">
+                        <button
+                          type="button"
+                          className="td-groupbtn"
+                          aria-expanded={!folded}
+                          title={folded ? '展开这一组' : '收起这一组'}
+                          onClick={() => setCollapsedStatus((c) => Object.assign({}, c, { [g.key]: !c[g.key] }))}
+                        >
+                          <span className="td-groupcaret" aria-hidden="true">{'›'}</span>
+                          <span>{g.key}</span>
+                          <span className="td-groupnum">{g.items.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="td-groupadd"
+                          title={'在「' + g.key + '」下加一条'}
+                          onClick={() => {
+                            setView('terms')
+                            setCollapsedStatus((c) => Object.assign({}, c, { [g.key]: false }))
+                            setAddingStatus(g.key)
+                            setAdding(true)
+                            setEditing(null)
+                          }}
+                        >
+                          {'＋'}
+                        </button>
+                      </div>
+                      {folded ? null : g.items.map((t) => {
+                        const preview = previewText(t.fields)
+                        return (
+                          <Fragment key={t.term}>
+                            <button
+                              type="button"
+                              className="td-entry"
+                              aria-current={editing === t.term ? 'true' : undefined}
+                              title="点一下展开编辑"
+                              onClick={() => {
+                                setEditing(editing === t.term ? null : t.term)
+                                if (editing !== t.term) setAdding(false)
+                              }}
+                            >
+                              <span className="td-entrymain">
+                                <span className="td-entryname">{t.term}</span>
+                                {preview ? <span className="td-entrypreview">{preview}</span> : null}
+                              </span>
+                              <span className="td-entrymeta">
+                                {isInjectedOff(t.fields) ? <span className="td-note">{'不灌注'}</span> : null}
+                                <span className="td-caret" aria-hidden="true">{'›'}</span>
+                              </span>
+                            </button>
+                            {editing === t.term
+                              ? (
+                                <TermForm
+                                  key={t.term + ':form'}
+                                  term={t.term}
+                                  fields={t.fields}
+                                  schema={schema}
+                                  saving={doc.saving}
+                                  layerOptions={layerOptions}
+                                  layerId={activeId}
+                                  onCancel={() => setEditing(null)}
+                                  onSave={async (_name, fields, targetId) => {
+                                    const ok = await saveEntry(t.term, fields, targetId, false)
+                                    if (ok) setEditing(null)
+                                  }}
+                                  onDelete={async () => {
+                                    const ok = await writeText(removeTerm(doc.draft, t.term))
+                                    if (ok) setEditing(null)
+                                  }}
+                                />
+                              )
+                              : null}
+                          </Fragment>
+                        )
+                      })}
+                    </Fragment>
+                  )
+                })}
+
+                {groups.length === 0 && !adding ? (
                   <button
                     type="button"
                     className="td-addrow"
@@ -2891,48 +2830,53 @@ export function TermDictSection() {
                   >
                     {'＋ 新建词条'}
                   </button>
-                )
-              ) : null}
+                ) : null}
 
-              {keyword && (otherBusy || otherHits.length > 0)
-                ? (
-                  <div className="td-other">
-                    <button type="button" className="td-link" onClick={() => setShowOther((v) => !v)}>
-                      {otherBusy ? '正在找其他层…' : '其他层命中 ' + otherHits.length + ' 条 ' + (showOther ? '（收起）' : '（展开）')}
-                    </button>
-                    {showOther
-                      ? otherHits.map((h) => (
-                        <button
-                          key={h.layer.id + ':' + h.term}
-                          type="button"
-                          className="td-entry"
-                          onClick={() => {
-                            setShowOther(false)
-                            setFilter('')
-                            setPendingTerm(h.term)
-                            setActiveId(h.layer.id)
-                          }}
-                        >
-                          <span className="td-entryname">{h.term}</span>
-                          <span className="td-status">{layerLabel(h.layer)}</span>
-                        </button>
-                      ))
-                      : null}
-                  </div>
-                )
-                : null}
-            </div>
-          )
-          : (
-            <textarea
-              className="td-area"
-              style={{ minHeight: 320, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: 1.7 }}
-              value={doc.draft}
-              spellCheck={false}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={() => { if (dirty) void writeText(doc.draft) }}
-            />
-          )}
+                {keyword && (otherBusy || otherHits.length > 0)
+                  ? (
+                    <div className="td-other">
+                      <button type="button" className="td-link" onClick={() => setShowOther((v) => !v)}>
+                        {otherBusy ? '正在找其他层…' : '其他层命中 ' + otherHits.length + ' 条 ' + (showOther ? '（收起）' : '（展开）')}
+                      </button>
+                      {showOther
+                        ? otherHits.map((h) => (
+                          <button
+                            key={h.layer.id + ':' + h.term}
+                            type="button"
+                            className="td-entry"
+                            onClick={() => {
+                              setShowOther(false)
+                              setFilter('')
+                              setPendingTerm(h.term)
+                              setActiveId(h.layer.id)
+                            }}
+                          >
+                            <span className="td-entrymain">
+                              <span className="td-entryname">{h.term}</span>
+                            </span>
+                            <span className="td-entrymeta">
+                              <span className="td-note">{layerLabel(h.layer)}</span>
+                            </span>
+                          </button>
+                        ))
+                        : null}
+                    </div>
+                  )
+                  : null}
+              </div>
+            )
+            : (
+              <div className="td-rawwrap">
+                <textarea
+                  className="td-area td-raw"
+                  value={doc.draft}
+                  spellCheck={false}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={() => { if (dirty) void writeText(doc.draft) }}
+                />
+              </div>
+            )}
+        </div>
 
         <div className="td-foot">
           <span className="td-footleft">
@@ -2970,7 +2914,7 @@ export function TermDictSection() {
               )
               : (
                 <Fragment>
-                  <span className="td-path">{active ? (active.rel || active.path) : ''}</span>
+                  <span className="td-path" title={active ? active.path : ''}>{active ? (active.rel || active.path) : ''}</span>
                   {active && active.kind === 'domain'
                     ? (
                       <button
@@ -2990,7 +2934,7 @@ export function TermDictSection() {
                 </Fragment>
               )}
           </span>
-          <span className="td-status">
+          <span className={'td-savestate' + (dirty ? ' warn' : (doc.savedAt ? ' ok' : ''))}>
             {doc.saving ? '保存中…' : (dirty ? '未保存' : (doc.savedAt ? '已保存' : ''))}
           </span>
         </div>
@@ -3014,8 +2958,8 @@ function headerFor(text, layer) {
 /** 需要的客户端服务。 */
 export const inject = ['slots']
 
-const MUTE_CSS = `.pp-mutebtn { padding:2px 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:999px; min-width:58px; text-align:center;
-  background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px;
+const MUTE_CSS = `.pp-mutebtn { box-sizing:border-box; padding:2px 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:999px; min-width:58px; text-align:center;
+  background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-family:inherit; font-size:11px;
   line-height:1.4; cursor:pointer; white-space:nowrap; }
 .pp-mutebtn:hover { border-color:var(--dsw-alias-brand-primary); }
 .pp-mutebtn[data-muted="true"] { color:var(--dsw-alias-state-error-primary); border-color:currentColor; }

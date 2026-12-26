@@ -81,18 +81,20 @@ and the conclusion must exceed 10 non-whitespace characters; a write that misses
 
 ## Settings panel
 
-Settings → *Term dictionary*: a layer tree on the left (with the pack export/import entry and the dictionary skill list — rename or retitle a skill, delete one), term editing and raw-text editing on the right, and a
-settings page for auto-activation, the three limits, the detection switch, the preset allowlist and skipped workspaces. A separate
-*Structure* page manages modules and types; removing a module scans its impact first and only touches data
-after 24 hours, with an undo window.
+Settings → *Term dictionary*:
+
+- **Left roster**: general and task layers grouped, with term counts on the right; create task layers, rename them and bind workspaces.
+- **Right pane**: the title row has "+ New / Structure / Settings" on the right; the content box starts with search, Export / Import and a Terms / Raw-text toggle. The skills group comes first (expanded by default, click its header to collapse), followed by terms grouped by status (a group's "+" creates a term with that status preselected); each row shows the term name, a one-line definition or default-target summary, "not injected" when applicable, and ›. Click a row to expand the inline editor (type and location dropdowns, fields, Delete / Cancel / Save at the bottom); the bottom shows the file path and save state.
+- **Settings page**: auto-activation switch, the three injection limits, term detection switch, allowed presets and skipped workspaces.
+- **Structure page**: modules are the global list and types are checkbox combinations; removing a module scans its impact first and only touches data after 24 hours, with an undo window.
 
 ## Term packs and skills
 
-The bottom of the left column has **Export** and **Import**, for moving a set of conventions to another machine or workspace, or handing it to someone you work with.
+The top of the right content box has **Export** and **Import**, for moving a set of conventions to another machine or workspace, or handing it to someone you work with.
 
 - **Export**: pick the layers (or individual terms) and the skills to take along; the result is one markdown file. A skill travels with its extra files (text files such as the scripts under `tools/`), which are restored verbatim on import.
 - **Import**: preview first — it lists, per layer, how many entries are new and how many collide. Nothing is written until you confirm. Collisions are skipped by default and can be overwritten on import; a `.bak` is kept before writing.
-- **Skills panel**: the skills under the dictionary skill root are listed in the panel; rename one or edit its aliases in place (the name is written back to `name` in the frontmatter — that is the name the model calls), or delete it. Both keep a `.bak` first.
+- **Skills panel**: the skills under the dictionary skill root are listed in the leading skills group of the right pane (click its header to collapse or expand); rename one or edit its aliases in place (the name is written back to `name` in the frontmatter — that is the name the model calls), or delete it. Both keep a `.bak` first.
 
 The pack format is markdown comment headers plus body: `<!-- layer: … -->` / `<!-- task: … -->` sections for terms, `<!-- skill: … -->`, `<!-- name: … -->`, `<!-- description: … -->`, `<!-- file: relative/path -->` for skills and their extra files. Hand-written packs are accepted too; a file that is just one `SKILL.md` imports as a single skill.
 
