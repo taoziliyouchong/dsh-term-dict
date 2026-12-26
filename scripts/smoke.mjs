@@ -2,21 +2,22 @@
 /**
  * 本机冒烟：不起应用、不发网络请求；默认词条用例只写系统临时目录，结束即删。
  *
- * 九关：
+ * 十关：
  *   1. 包结构      —— 要发布的文件都在（含已提交的 lib/client.js）
  *   2. 组合声明    —— dsh.bundle.patch 指向的文件在，里面的 insert id/name 等于包名；客户端声明齐
  *   3. 宿主半边    —— index.js 导出名等于包名，工具名、路由前缀与 23 条路由都在
- *   4. 自动激活    —— activation.js 的默认值带 presets（空数组＝所有模式），且导出模式判定函数
+ *   4. 自动激活    —— activation.js 的默认值带 presets（默认 ['*']＝所有模式），且导出模式判定函数
  *   5. 默认词条    —— 全新 DSH_HOME 首次写入一条称谓型词条，已有字典不覆盖
- *   6. 检测模板    —— 标准模板有 EVID + 结论，结论 > 10 字；缺项／短结论判失败
- *   7. 候选权重    —— 跨会话计数、同会话去重、到阈值退出候选
- *   8. 客户端产物  —— 外壳 id == 包名，产物里带本插件路由、模式白名单字段与面板文案
- *   9. 环境残留    —— 包内没有私有插件前缀、本机绝对路径、用户名
+ *   6. 工作空间    —— 未绑定任务层对任意 cwd 生效；绑定按 cwd 子串；会话强制开／关生效
+ *   7. 检测模板    —— 标准模板有 EVID + 结论，结论 > 10 字；缺项／短结论判失败
+ *   8. 候选权重    —— 跨会话计数、同会话去重、到阈值退出候选
+ *   9. 客户端产物  —— 外壳 id == 包名，产物里带本插件路由、模式白名单字段与面板文案
+ *  10. 环境残留    —— 包内没有私有插件前缀、本机绝对路径、用户名
  *
  * 用法：node scripts/smoke.mjs   （任一条失败退出码 1）
  */
 
-import { readFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, statSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -118,12 +119,14 @@ else ok('宿主半边', trusted + ' 条路由都过本机同源校验')
 /** 4. 自动激活：默认值与模式判定 */
 const act = await import(pathToFileURL(join(root, 'activation.js')).href)
 const defaults = act.DEFAULT_SETTINGS || {}
-if (!Array.isArray(defaults.presets)) fail('自动激活', 'DEFAULT_SETTINGS.presets 不是数组（默认应为空数组＝全开）')
-else if (defaults.presets.length !== 0) fail('自动激活', 'DEFAULT_SETTINGS.presets 默认不是空数组（应为全开）')
+if (!Array.isArray(defaults.presets)) fail('自动激活', "DEFAULT_SETTINGS.presets 不是数组（默认应为 ['*']＝全开）")
+else if (defaults.presets.length !== 1 || defaults.presets[0] !== '*') fail('自动激活', "DEFAULT_SETTINGS.presets 默认不是 ['*']（应为所有模式默认启用）")
 else if (defaults.autoActivate !== true) fail('自动激活', 'DEFAULT_SETTINGS.autoActivate 默认不是 true')
-else ok('自动激活', 'presets 默认空＝只灌注通用会话，用户可在面板改；autoActivate 默认开')
+else ok('自动激活', 'presets 默认 *＝所有模式默认灌注，用户可在面板改；autoActivate 默认开')
 if (typeof act.modeAllowed !== 'function') fail('自动激活', '没导出 modeAllowed（模式白名单判定）')
 else ok('自动激活', 'modeAllowed 已导出')
+if (typeof act.presetAllowed !== 'function') fail('自动激活', '没导出 presetAllowed（模式放行判定）')
+else ok('自动激活', 'presetAllowed 已导出')
 
 /** 5. 默认词条：全新 DSH_HOME 首次运行写两条称谓型词条，已有字典不覆盖 */
 const seedFile = join(TMP_HOME, 'evolve', 'dict', 'general.md')
@@ -159,7 +162,50 @@ else {
   else ok('默认词条', '全新 DSH_HOME 首次写入 2 条称谓型词条（词条、词典，模块齐全；已有字典不覆盖）')
 }
 
-/** 6. 检测模板：模板含 EVID + 结论；结论 >10 字才通过，缺项／短结论判失败 */
+/** 6. 工作空间：任务层未绑定＝所有工作空间；已绑定按 cwd 子串；会话覆盖可强制开/关 */
+try {
+  const domainDir = join(TMP_HOME, 'evolve', 'dict', 'domains')
+  mkdirSync(domainDir, { recursive: true })
+  writeFileSync(join(domainDir, 'ws-unbound.md'), [
+    '# 术语字典·任务层·ws-unbound',
+    '',
+    '> 任务类型：未绑定测试',
+    '',
+    '## 未绑词',
+    '- 定义：未绑定任务层的测试词条',
+    '- 状态：已确认',
+    '',
+  ].join('\n'), 'utf8')
+  writeFileSync(join(domainDir, 'ws-bound.md'), [
+    '# 术语字典·任务层·ws-bound',
+    '',
+    '> 任务类型：绑定测试',
+    '> 工作空间：D:\\工程',
+    '',
+    '## 绑定词',
+    '- 定义：绑定任务层的测试词条',
+    '- 状态：已确认',
+    '',
+  ].join('\n'), 'utf8')
+  const hit = (sid, word, cwd) => act.scan(sid, word, 'user', cwd)
+  const unboundOther = hit('ws-1', '未绑词', 'E:\\其他')
+  const boundHit = hit('ws-2', '绑定词', 'D:\\工程\\子目录')
+  const boundMiss = hit('ws-3', '绑定词', 'E:\\其他')
+  act.setSessionLayer('ws-4', 'domain:ws-bound', 'on')
+  const forcedOn = hit('ws-4', '绑定词', 'E:\\其他')
+  act.setSessionLayer('ws-5', 'domain:ws-unbound', 'off')
+  const forcedOff = hit('ws-5', '未绑词', 'D:\\工程')
+  if (!unboundOther.includes('未绑词')) fail('工作空间', '未绑定任务层在其它 cwd 下没有命中（应＝所有工作空间）')
+  else if (!boundHit.includes('绑定词')) fail('工作空间', '绑定层在命中 cwd 下没有命中')
+  else if (boundMiss.includes('绑定词')) fail('工作空间', '绑定层在未命中 cwd 下却命中了')
+  else if (!forcedOn.includes('绑定词')) fail('工作空间', '会话强制开未生效')
+  else if (forcedOff.includes('未绑词')) fail('工作空间', '会话强制关未生效')
+  else ok('工作空间', '未绑定＝所有工作空间；已绑定按 cwd 子串；会话强制开／关生效')
+} catch (error) {
+  fail('工作空间', '工作空间用例抛错：' + (error && error.message ? error.message : error))
+}
+
+/** 7. 检测模板：模板含 EVID + 结论；结论 >10 字才通过，缺项／短结论判失败 */
 try {
   const fmt = await import(pathToFileURL(join(root, 'detect-format.js')).href)
   const tpl = fmt.ensureTemplate()
@@ -198,7 +244,7 @@ try {
   fail('检测模板', '模板用例抛错：' + (error && error.message ? error.message : error))
 }
 
-/** 7. 候选权重：跨会话计数、同会话去重、到阈值退出候选 */
+/** 8. 候选权重：跨会话计数、同会话去重、到阈值退出候选 */
 try {
   const wts = await import(pathToFileURL(join(root, 'weights.js')).href)
   const ledger = '## 候选：甲字印\nEVID: 测试原话\n- 结论：收，这是跨会话重复出现的约定称谓\n- 定义：一个测试用的候选词\n'
@@ -232,7 +278,7 @@ try {
   fail('候选权重', '权重用例抛错：' + (error && error.message ? error.message : error))
 }
 
-/** 8. 客户端产物 */
+/** 9. 客户端产物 */
 const client = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
 const idMatch = /^\s*id:\s*"([^"]+)"/m.exec(client)
 if (!idMatch) fail('客户端产物', '外壳里找不到 id')
@@ -247,7 +293,7 @@ else if (!client.includes('词条检测')) fail('客户端产物', '产物里没
 else if (!client.includes('id === "evolve"')) fail('客户端产物', '产物里没有进化模式隐藏判断（源码改了但没重新构建）')
 else ok('客户端产物', 'id=' + pkg.name + '，' + Buffer.byteLength(client, 'utf8') + ' 字节')
 
-/** 9. 环境残留：发布包里不能有只在本机成立的东西 */
+/** 10. 环境残留：发布包里不能有只在本机成立的东西 */
 // 模式串拆开拼，免得本文件自己被扫中
 const PRIVATE_PREFIX = 'zz' + 'user-'
 const LOCAL_USER = 'a' + '1835'

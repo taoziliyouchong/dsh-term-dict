@@ -29,7 +29,7 @@ import {
   installActivation, presetOfSession, loadSettings, saveSettings, DEFAULT_SETTINGS,
   sweepSchema, TYPE_IDS, MODULE_FIELDS, LOCKED_MODULES, DAY_MS, validModuleName, kindOf,
   parseDomainHeader, layerCatalog, sessionLayerState, setSessionLayer, seedGeneral,
-  detectFile, modeAllowed, isMuted, detectionActive,
+  detectFile, modeAllowed, presetAllowed, isMuted, detectionActive,
 } from './activation.js'
 import { promoteReady as promoteWeightEntries, registerFromLedger } from './weights.js'
 import { DETECT_WORK_DIR, validateDetectText, hasReportLine } from './detect-format.js'
@@ -350,8 +350,9 @@ function parsePack(text) {
  *  targetLayer 给了就把所有词条都归到这一层（面板在当前层导入时的默认）；没给就按包里的层标记。 */
 function importPack(text, apply, overwrite, targetLayer) {
   const parsed = parsePack(text)
-  // 词条一律落到目标层（面板当前层），包里的层标记只当内容来源；没写层标记的也归这里。
-  const items = parsed.entries.map((it) => Object.assign({}, it, { layerId: it.layerId || targetLayer || 'general' }))
+  const target = String(targetLayer || '').trim()
+  // targetLayer 给了就一律落到目标层；只有没传 targetLayer 时才按包里的层标记，包内也没标才回通用层。
+  const items = parsed.entries.map((it) => Object.assign({}, it, { layerId: target || it.layerId || 'general' }))
   const byLayer = new Map()
   for (const it of items) {
     if (!byLayer.has(it.layerId)) byLayer.set(it.layerId, { layerId: it.layerId, taskType: it.taskType, items: [] })
@@ -1113,9 +1114,8 @@ function registerOnRoutes(ctx, webServer) {
       const id = new URL(req.url || '/', 'http://localhost').searchParams.get('id') || ''
       const settings = loadSettings()
       const preset = presetLive(id)
-      // 通用会话（判不出模式）永远放行；有模式时必须在「灌注的模式」名单里——新建的模式默认不在名单。
-      const allowed = preset === ''
-        || settings.presets.indexOf(preset) !== -1
+      // 通用会话（判不出模式）永远放行；设置默认 presets 为 ['*']，所有模式默认放行。
+      const allowed = presetAllowed(settings, preset)
       sendJson(res, 200, {
         ok: true,
         id,
@@ -1766,8 +1766,8 @@ export function apply(ctx) {
     if (timer && typeof timer.unref === 'function') timer.unref()
   } catch { /* 没有定时器就只靠启动清理 */ }
 
-  // 模式门：通用会话（无模式／判不出模式）默认注册字典工具；其余模式默认不注册，只有设置里
-  // presets 勾了才注册（别的模式从未注册过，模型第一步就看不到，也不会留「工具已更新 · 移除」）。
+  // 模式门：通用会话（无模式／判不出模式）默认注册字典工具；设置默认 presets 为 ['*']，
+  // 所有模式默认注册；用户在面板限定名单后，名单外的模式注销（模型第一步就看不到）。
   // 切模式时按判到的 preset 注册／注销，dispose 挂在 agent 作用域上自动回收。
   // 技能面板里的词条用法技能是用户手动调用的，不在此列。
   const dictToolGate = new WeakMap()
@@ -1782,10 +1782,7 @@ export function apply(ctx) {
         const header = session.header
         if (header && typeof header.agentPreset === 'string' && header.agentPreset.length > 0) preset = header.agentPreset
       }
-      const allow = loadSettings().presets
-      const allowed = (typeof preset !== 'string' || preset.length === 0)
-        ? true
-        : allow.indexOf(preset) !== -1
+      const allowed = presetAllowed(loadSettings(), preset)
       const held = dictToolGate.get(agent)
       if (allowed) {
         if (!held) dictToolGate.set(agent, agent.ctx.tools.register(DICT_TOOL))

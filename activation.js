@@ -13,8 +13,8 @@
  * 首次判定：状态按会话存 $DSH_HOME/evolve/dict/.activation.json，按会话 id 记已激活的词条名；
  *   同一会话同一词条只注入一次，重启／恢复会话后仍按已激活算。
  *
- * 模式门：通用会话（没有模式／判不出模式）永远灌注；其余模式默认不灌注——要灌注就在设置里勾
- *   「灌注的模式」，新建的模式默认不在名单里，因此默认不灌。判据读 Session 投影 agentPreset
+ * 模式门：通用会话（没有模式／判不出模式）永远灌注；设置里的 presets 默认 `['*']`＝所有模式都灌注，
+ *   「灌注的模式」可勾选限定（`*` 代表全部；清空＝只灌注通用会话）。判据读 Session 投影 agentPreset
  *   （切过模式也准），判不出再退回 <会话id>.preset 标记。
  */
 
@@ -137,7 +137,7 @@ export const DEFAULT_SETTINGS = {
   maxTotalChars: 12000,
   skipWorkspaces: [],
   skipSessions: [],
-  presets: [],
+  presets: ['*'],
   schema: defaultSchema(),
 }
 const SETTINGS_LIMITS = {
@@ -178,7 +178,7 @@ export async function refreshEvolutionPreset(ctx) {
 export function detectionActive() {
   return !evolutionPresent && loadSettings().detectEnabled
 }
-/** 设置里的 presets 是模式白名单：空名单＝全开（所有模式都灌注）；非空＝只对名单里的模式灌注。用户可在面板改。 */
+/** 设置里的 presets 是模式白名单：`*`＝所有模式都灌注（默认）；空名单＝只灌注通用会话；非空＝只对名单里的模式灌注。用户可在面板改。 */
 const SESSIONS = join(DSH_HOME, 'sessions')
 const ZSTD_MAGIC = 0xfd2fb528
 const ZSTD_FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
@@ -863,15 +863,15 @@ function activate(sessionId, entry) {
 
 /* ───────────────────────── 扫描与激活 ───────────────────────── */
 
-/** 这一条词条在本会话是否可灌注：会话覆盖优先；通用层永远生效；任务层要绑了工作空间才默认生效，
- *  没绑＝默认不灌（新建的任务层不会自动对所有工作空间生效）；绑定则按 cwd 子串。 */
+/** 这一条词条在本会话是否可灌注：会话覆盖优先；通用层永远生效；任务层没绑工作空间＝所有工作空间生效，
+ *  绑了则按 cwd 子串匹配。 */
 function layerAllowed(sessionId, entry, cwd) {
   const state = ensure(sessionId)
   if (state.off.has(entry.layer)) return false
   if (state.on.has(entry.layer)) return true
   if (!entry.layer || entry.layer === 'general') return true
   const list = entry.workspaces || []
-  if (list.length === 0) return false
+  if (list.length === 0) return true
   const c = String(cwd || '').toLowerCase()
   if (!c) return false
   return list.some((w) => c.indexOf(String(w).toLowerCase()) !== -1)
@@ -981,16 +981,19 @@ export function presetOfSession(ctx, session) {
   }
 }
 
+/** 某个模式是否放行：通用会话永远放行；名单含 `*` 或含该模式即放行，空名单只放行通用会话。 */
+export function presetAllowed(settings, preset) {
+  if (typeof preset !== 'string' || preset.length === 0) return true
+  const allow = settings && Array.isArray(settings.presets) ? settings.presets : []
+  return allow.indexOf('*') !== -1 || allow.indexOf(preset) !== -1
+}
+
 /**
- * 本会话该不该灌注／注册工具：通用会话（没有模式／判不出模式）永远放行；其余模式要设置里勾了
- * 「灌注的模式」才放行——新建的模式默认不在名单里，因此默认不灌。
+ * 本会话该不该灌注／注册工具：通用会话（没有模式／判不出模式）永远放行；设置里 presets 默认
+ * `['*']`＝所有模式放行；用户清空名单后只灌注通用会话。
  */
 export function modeAllowed(ctx, session) {
-  const preset = presetOfSession(ctx, session)
-  if (typeof preset !== 'string' || preset.length === 0) return true
-  const allow = loadSettings().presets
-  if (!Array.isArray(allow) || allow.length === 0) return false
-  return allow.indexOf(preset) !== -1
+  return presetAllowed(loadSettings(), presetOfSession(ctx, session))
 }
 
 /* ───────────────────────── 接进运行时 ───────────────────────── */

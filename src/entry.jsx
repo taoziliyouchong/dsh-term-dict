@@ -361,7 +361,7 @@ const SETTINGS_DEFAULTS = {
   maxTotalChars: 12000,
   skipWorkspaces: [],
   skipSessions: [],
-  presets: [],
+  presets: ['*'],
   schema: {
     modules: ['定义', '默认指代', '边界', '别称', '备注'],
     types: {
@@ -855,11 +855,16 @@ export function TermDictSection() {
     setImportBusy(true)
     try {
       const data = await postJson('/dsh-term-dict/api/import', { content: importText, apply: true, overwrite: importOverwrite, layer: activeId })
-      setImportMsg('已导入 ' + String(data.written || 0) + ' 条词条' + (data.skipped ? '，跳过重名 ' + data.skipped + ' 条' : '')
+      // 落盘成功后必须重读当前层正文：列表渲染用 doc.draft，不重读会停在旧草稿，下次保存还会冲掉刚导入的词条。
+      await loadDoc(activeId)
+      setEditing(null)
+      setAdding(false)
+      setImportMsg('已导入 ' + String(data.written || 0) + ' 条词条到「' + (layerLabel(active) || activeId) + '」'
+        + (data.skipped ? '，跳过重名 ' + data.skipped + ' 条' : '')
         + (data.skills && data.skills.total ? '；技能 ' + data.skills.written + ' 个' + (data.skills.skipped ? '（跳过重名 ' + data.skills.skipped + '）' : '') : ''))
       setImportReport(null)
       setImportText('')
-      void loadList(true)
+      void loadList({ silent: true })
       void loadSkills()
     } catch (e) {
       setImportMsg('导入失败：' + String((e && e.message) || e))
@@ -1298,6 +1303,10 @@ export function TermDictSection() {
     setSettingsDraft((cur) => {
       const base = cur || SETTINGS_DEFAULTS
       const list = Array.isArray(base.presets) ? base.presets.slice() : []
+      if (list.indexOf('*') !== -1) {
+        const ids = Array.isArray(presetRoster) ? presetRoster.map((p) => p.id).filter(Boolean) : []
+        return Object.assign({}, base, { presets: ids.filter((x) => x !== id) })
+      }
       const at = list.indexOf(id)
       if (at === -1) list.push(id)
       else list.splice(at, 1)
@@ -1581,6 +1590,11 @@ export function TermDictSection() {
     setSlugEditing(false)
     setFilter('')
     setShowOther(false)
+    // 切层后清掉旧的导入预览，保证「导入到」提示、重名预览与确认写入都对应同一个当前层。
+    setImportOpen(false)
+    setImportReport(null)
+    setImportText('')
+    setImportMsg('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, activeId])
 
@@ -2009,20 +2023,20 @@ export function TermDictSection() {
             <div className="td-srow td-srow-top">
               <span className="td-slabel">{'限定模式'}</span>
               <span className="td-sfield td-sfield-col">
-                <span className="td-hint">{'全不勾＝只灌注通用会话（没有模式或判不出模式）；勾了就只在这些模式里灌注——其余模式（含新建的）既不注入词条，也看不到字典工具。'}</span>
+                <span className="td-hint">{'默认全部模式都灌注（*＝所有模式，含新建的）。取消某模式后它既不注入词条，也看不到字典工具；全不勾＝只灌注通用会话（没有模式或判不出模式）。'}</span>
                 {Array.isArray(presetRoster) && presetRoster.length > 0
                   ? (
                     <span className="td-chips">
                       <label className="td-check">
                         <input
                           type="checkbox"
-                          checked={presetRoster.every((p) => Array.isArray(d.presets) && d.presets.indexOf(p.id) !== -1)}
-                          onChange={(e) => setDraftField('presets', e.target.checked ? presetRoster.map((p) => p.id) : [])}
+                          checked={Array.isArray(d.presets) && (d.presets.indexOf('*') !== -1 || presetRoster.every((p) => d.presets.indexOf(p.id) !== -1))}
+                          onChange={(e) => setDraftField('presets', e.target.checked ? ['*'] : [])}
                         />
                         <span className="td-checkname">{'全选'}</span>
                       </label>
                       {presetRoster.map((p) => {
-                        const on = Array.isArray(d.presets) && d.presets.indexOf(p.id) !== -1
+                        const on = Array.isArray(d.presets) && (d.presets.indexOf('*') !== -1 || d.presets.indexOf(p.id) !== -1)
                         return (
                           <label
                             className="td-check"
@@ -2045,14 +2059,14 @@ export function TermDictSection() {
                       rows={2}
                       value={Array.isArray(d.presets) ? d.presets.join('\n') : ''}
                       spellCheck={false}
-                      placeholder={'一行一个模式的 agentPreset id；留空＝只灌注通用会话'}
+                      placeholder={'一行一个模式的 agentPreset id；*＝所有模式（默认）；留空＝只灌注通用会话'}
                       onChange={(e) => setDraftField('presets', e.target.value.split('\n'))}
                     />
                   )}
                 {presetNote ? <span className="td-hint">{'拿不到本机模式清单（' + presetNote + '），可手填 id。'}</span> : null}
                 {(() => {
                   const known = Array.isArray(presetRoster) ? presetRoster.map((p) => p.id) : []
-                  const extra = (Array.isArray(d.presets) ? d.presets : []).filter((id) => known.indexOf(id) === -1)
+                  const extra = (Array.isArray(d.presets) ? d.presets : []).filter((id) => id !== '*' && known.indexOf(id) === -1)
                   if (extra.length === 0) return null
                   return (
                     <span className="td-hint">
@@ -2451,11 +2465,11 @@ export function TermDictSection() {
                 ? (
                   <div className="td-importreport">
                     {((importReport.layers || []).length || (importReport.skills && importReport.skills.total))
-                      ? <p className="td-hint">{'导入到：' + ((active && active.label) || '')}</p>
+                      ? <p className="td-hint">{'导入到：' + (layerLabel(active) || activeId) + '（当前层）'}</p>
                       : null}
                     {(importReport.layers || []).map((l) => (
                       <p key={l.id} className="td-hint">
-                        {l.id + '：共 ' + l.total + ' 条，新增 ' + l.fresh + '，重名 ' + l.dups.length
+                        {'目标层文件 ' + l.id + '：共 ' + l.total + ' 条，新增 ' + l.fresh + '，重名 ' + l.dups.length
                           + (l.dups.length ? '（' + l.dups.slice(0, 6).join('、') + '）' : '')}
                       </p>
                     ))}
@@ -3031,10 +3045,10 @@ export function SessionDictToggle(props) {
   }, [sessionId])
 
   if (!sessionId) return null
-  // 有模式且不在「灌注的模式」名单里＝禁（含新建的模式）；判不出模式（通用会话）按放行，
+  // 有模式且不在「灌注的模式」名单里＝禁（`*` 表示全部）；判不出模式（通用会话）按放行，
   // 名单清单取不到时退回宿主给的 allowed。
   const blocked = typeof preset === 'string' && preset !== ''
-    ? (Array.isArray(presets) ? presets.indexOf(preset) === -1 : serverAllowed === false)
+    ? (Array.isArray(presets) ? !(presets.indexOf('*') !== -1 || presets.indexOf(preset) !== -1) : serverAllowed === false)
     : serverAllowed === false
   const label = blocked ? '词条·禁' : (busy ? '词条…' : (muted === null ? '词条…' : (muted ? '词条·禁' : '词条·注')))
   const toggle = async () => {

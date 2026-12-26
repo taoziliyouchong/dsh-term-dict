@@ -22,7 +22,7 @@ entries: look up, write, lint.
 
 One file per kind of work. The file header carries `> 任务类型：<display name>`; the panel lists that name.
 A task layer may bind workspaces with `> 工作空间：<path fragment>` lines — the term only matches when the
-session working directory contains one of the fragments.
+session working directory contains one of the fragments; without workspace binding it applies to every workspace.
 
 ## Entry format
 
@@ -59,9 +59,10 @@ the official runtime-context channel. Once per session per term; the state lives
 
 - **Timing**: words in the user message apply before that model call; words in the model's own reasoning or
   output apply from the next step or next turn (the stream already being generated cannot be changed).
-- **Scope**: general sessions (no preset, or a preset that cannot be detected) always get it. Pick presets in *Settings → Advanced → presets*
-  (the local roster is listed for you); a preset outside that list — including any newly created one — gets nothing, and the dictionary tools
-  are not registered there. An empty list means only general sessions.
+- **Scope**: all presets are enabled by default (`presets` defaults to `*` = every preset, including new ones; general sessions always get it).
+  The *Settings → Advanced → presets* list shows every local preset with all checked by default; unchecking a preset removes it from
+  injection and the dictionary tools; unchecking all means only general sessions. When the local roster cannot be fetched, type ids
+  manually (`*` means all).
 - **Limits**: 64 terms per session, 12000 characters in total, entries not truncated — all adjustable.
 - **Skipping**: pick local workspaces in the panel (path-substring match, so a parent directory also covers its subdirectories) or type extra fragments (`skipWorkspaces`); session ids go through `skipSessions`; the
   composer button controls the current session, and each task layer can be forced on or off per session.
@@ -93,7 +94,7 @@ Settings → *Term dictionary*:
 The top of the right content box has **Export** and **Import**, for moving a set of conventions to another machine or workspace, or handing it to someone you work with.
 
 - **Export**: pick the layers (or individual terms) and the skills to take along; the result is one markdown file. A skill travels with its extra files (text files such as the scripts under `tools/`), which are restored verbatim on import.
-- **Import**: preview first — it lists, per layer, how many entries are new and how many collide. Nothing is written until you confirm. Collisions are skipped by default and can be overwritten on import; a `.bak` is kept before writing.
+- **Import**: preview first — it shows "Import into: <current layer> (current layer)" and the new / duplicate counts for the target layer files, and writes nothing until you confirm. **Everything is written into the current layer selected at import time** (the `<!-- layer: … -->` marker records only the source layer and does not change the target; skills follow the same layer, and a missing task layer is created for the given slug); only direct API calls without `layer` fall back to the pack's source-layer markers. Collisions are skipped by default and can be overwritten on import; a `.bak` is kept before writing. Switching layers hides an unconfirmed preview; a successful import reloads the current layer and roster, so new entries appear immediately.
 - **Skills panel**: the skills under the dictionary skill root are listed in the leading skills group of the right pane (click its header to collapse or expand); rename one or edit its aliases in place (the name is written back to `name` in the frontmatter — that is the name the model calls), or delete it. Both keep a `.bak` first.
 
 The pack format is markdown comment headers plus body: `<!-- layer: … -->` / `<!-- task: … -->` sections for terms, `<!-- skill: … -->`, `<!-- name: … -->`, `<!-- description: … -->`, `<!-- file: relative/path -->` for skills and their extra files. Hand-written packs are accepted too; a file that is just one `SKILL.md` imports as a single skill.
@@ -148,7 +149,8 @@ package name as `id`.
 ## Limitations
 
 - Auto-activation matches exact term names and aliases only; near-misses are suggestions, not automatic.
-- Task-layer terms only match when workspace binding or a session override allows them.
+- Task-layer terms match every workspace when unbound; when bound, they match only when the session workspace
+  contains one of the fragments, unless a session override allows them.
 - The panel routes are loopback-only: on a remotely accessed DSH the panel returns 403.
 - Entries are plain text split by level-2 headings; hand edits must keep the `## name` heading.
 - Detection candidates are written by the model; the plugin checks the template shape, length, report line and write path, not the judgment quality. The write gate covers the `write`/`edit` tools only; shell writes bypass it.
